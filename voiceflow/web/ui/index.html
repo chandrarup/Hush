@@ -798,6 +798,17 @@ themeToggle.addEventListener('click', () => {
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 });
 
+// Quartz Unicode typing uses virtual key 0 (KeyA), including for spaces.
+// On a read-only dashboard surface Chrome treats those spaces as Page Down.
+// Cancel that default action before it starts; real Space keys and editable
+// fields retain their normal keyboard behavior.
+document.addEventListener('keydown', event => {
+  if (event.key !== ' ' || event.code === 'Space' || event.ctrlKey || event.metaKey || event.altKey) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest('input, textarea, select') || target?.isContentEditable) return;
+  event.preventDefault();
+}, true);
+
 // ── Navigation ──────────────────────────────────────────────────── //
 document.querySelectorAll('.nav-item').forEach(el => {
   el.addEventListener('click', () => {
