@@ -8,6 +8,8 @@ the container filesystem.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import re
 import threading
@@ -37,8 +39,12 @@ class ManagedStateError(RuntimeError):
 
 _ROOT = Path(__file__).resolve().parents[2]
 _MIGRATIONS_DIR = _ROOT / "migrations"
+_ACCOUNT_SESSION_MIGRATION = "002_account_sessions.sql"
+_ACCOUNT_OWNERSHIP_MIGRATION = "003_account_ownership.sql"
+_ACCOUNT_MODE_MIGRATIONS = {_ACCOUNT_OWNERSHIP_MIGRATION, "004_desktop_codes.sql", "005_live_snapshots.sql"}
 _RUNTIME_LOCK = threading.RLock()
 _RUNTIME: ManagedState | None = None
+account_owner: ContextVar[str] = ContextVar("account_owner", default="")
 
 
 def managed_state_enabled() -> bool:
@@ -72,6 +78,8 @@ def _safe_original_filename(value: str | None) -> str:
 
 class ManagedState:
     """Own the VM's pooled private database connection and GCS client."""
+
+    _ownership_migrated = False
 
     def __init__(self) -> None:
         self.project_id = _required_env("GOOGLE_CLOUD_PROJECT")
@@ -119,8 +127,8 @@ class ManagedState:
             raise ManagedStateError(f"Required secret '{secret_name}' is empty.")
         return value
 
-    def initialize(self) -> "ManagedState":
-        """Initialize clients, verify access, and apply committed migrations."""
+    def initialize(self, *, migrate: bool = True) -> "ManagedState":
+        """Initialize clients and verify access before any enabled migrations."""
         if self._ready:
             return self
 
@@ -148,6 +156,7 @@ class ManagedState:
         self._engine = create_engine(
             "postgresql+pg8000://",
             creator=connect,
+            hide_parameters=True,
             pool_size=int(os.getenv("HUSH_DB_POOL_SIZE", "2")),
             max_overflow=int(os.getenv("HUSH_DB_MAX_OVERFLOW", "0")),
             pool_timeout=1,
@@ -164,7 +173,8 @@ class ManagedState:
                 iter(self._storage_client.list_blobs(self.bucket_name, max_results=1)),
                 None,
             )
-            self.apply_migrations()
+            if migrate:
+                self.apply_migrations()
         except Exception as exc:
             self.close()
             raise ManagedStateError(
@@ -191,9 +201,21 @@ class ManagedState:
             raise ManagedStateError("Managed state has not been initialized.")
         return self._engine
 
+    def account_sessions(self):
+        from .account_sessions import AccountSessions
+
+        return AccountSessions(self._require_engine())
+
     def apply_migrations(self) -> None:
-        """Apply every committed SQL migration exactly once."""
+        """Apply the migrations enabled for this deployment exactly once."""
         from sqlalchemy import text
+
+        cloud_mode = os.getenv("HUSH_SERVER_MODE", "local").strip().lower() == "cloud"
+        account_mode = cloud_mode and os.getenv("HUSH_ACCOUNT_MODE") == "1"
+        account_preview = cloud_mode and os.getenv("HUSH_ACCOUNT_PREVIEW") == "1"
+        skipped = set() if account_mode else _ACCOUNT_MODE_MIGRATIONS.copy()
+        if not account_mode and not account_preview:
+            skipped.add(_ACCOUNT_SESSION_MIGRATION)
 
         engine = self._require_engine()
         migration_files = sorted(_MIGRATIONS_DIR.glob("[0-9][0-9][0-9]_*.sql"))
@@ -215,8 +237,10 @@ class ManagedState:
                 ).fetchall()
             }
             for path in migration_files:
-                if path.name in applied:
+                if path.name in applied or path.name in skipped:
                     continue
+                if path.name == _ACCOUNT_OWNERSHIP_MIGRATION:
+                    self._verify_runtime_role(connection)
                 sql = path.read_text(encoding="utf-8")
                 for statement in (piece.strip() for piece in sql.split(";")):
                     if statement:
@@ -225,6 +249,8 @@ class ManagedState:
                     text("INSERT INTO schema_migrations (version) VALUES (:version)"),
                     {"version": path.name},
                 )
+                applied.add(path.name)
+        self._ownership_migrated = _ACCOUNT_OWNERSHIP_MIGRATION in applied
 
     def check_ready(self) -> dict[str, bool]:
         from sqlalchemy import text
@@ -248,6 +274,74 @@ class ManagedState:
         except Exception:
             pass
         return checks
+
+    @contextmanager
+    def _owned_connection(self):
+        from sqlalchemy import text
+
+        with self._require_engine().begin() as connection:
+            owner = account_owner.get()
+            if owner:
+                connection.execute(text("SELECT set_config('hush.owner_id', :owner, true)"), {"owner": owner})
+            yield connection
+
+    @staticmethod
+    def _verify_runtime_role(connection) -> None:
+        from sqlalchemy import text
+
+        bypass = connection.execute(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        )).scalar_one()
+        if bypass:
+            raise ManagedStateError("The PostgreSQL runtime role bypasses account ownership policies.")
+
+    def verify_account_isolation(self) -> None:
+        from sqlalchemy import text
+
+        with self._require_engine().connect() as connection:
+            self._verify_runtime_role(connection)
+            protected = connection.execute(text("""
+                SELECT count(*) FROM pg_class
+                WHERE oid IN ('entries'::regclass, 'uploads'::regclass, 'snippets'::regclass, 'app_settings'::regclass, 'hush_live_snapshots'::regclass)
+                  AND relrowsecurity AND relforcerowsecurity
+            """)).scalar_one()
+            if protected != 5:
+                raise ManagedStateError("Required account ownership policies are missing.")
+
+    def publish_live_snapshot(self, session_id: str, event: dict) -> None:
+        """Replace this account's latest session preview, shared by all replicas."""
+        from sqlalchemy import text
+
+        if not account_owner.get():
+            raise ManagedStateError("Live previews require an account.")
+        with self._owned_connection() as connection:
+            connection.execute(text("DELETE FROM hush_live_snapshots WHERE expires_at <= :now"), {"now": time.time()})
+            connection.execute(text("""
+                INSERT INTO hush_live_snapshots (session_id, revision, event, expires_at)
+                VALUES (:session, :revision, :event, :expires)
+                ON CONFLICT (owner_id, session_id) DO UPDATE SET
+                    revision = EXCLUDED.revision, event = EXCLUDED.event,
+                    expires_at = EXCLUDED.expires_at
+            """), {"session": session_id, "revision": uuid.uuid4().hex,
+                   "event": json.dumps(event), "expires": time.time() + 90})
+
+    def live_snapshots(self) -> list[dict]:
+        """Read unexpired previews through the same forced owner policy as history."""
+        from sqlalchemy import text
+        from sqlalchemy.exc import SQLAlchemyError
+
+        if not account_owner.get():
+            return []
+        try:
+            with self._owned_connection() as connection:
+                rows = connection.execute(text("""
+                    SELECT session_id, revision, event FROM hush_live_snapshots
+                    WHERE expires_at > :now ORDER BY expires_at
+                """), {"now": time.time()}).mappings().all()
+        except SQLAlchemyError as exc:
+            raise ManagedStateError("Live preview relay is unavailable.") from exc
+        return [{"session_id": row["session_id"], "revision": row["revision"],
+                 "event": json.loads(row["event"])} for row in rows]
 
     # History ---------------------------------------------------------
     def save_entry(
@@ -288,7 +382,7 @@ class ManagedState:
                 "VALUES (:id, :ts, :raw, :clean, :level, :app, :client_id, :status, :words) "
                 "ON CONFLICT (id) DO NOTHING RETURNING id"
             )
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             saved_id = connection.execute(sql, values).scalar_one_or_none()
             if entry_id is not None:
                 connection.execute(text(
@@ -302,9 +396,9 @@ class ManagedState:
 
         bounded_limit = min(max(int(limit), 1), 500)
         bounded_offset = max(int(offset), 0)
-        with self._require_engine().connect() as connection:
+        with self._owned_connection() as connection:
             rows = connection.execute(
-                text("SELECT * FROM entries ORDER BY id DESC LIMIT :limit OFFSET :offset"),
+                text("SELECT id, ts, raw, clean, level, app, client_id, status, words FROM entries ORDER BY id DESC LIMIT :limit OFFSET :offset"),
                 {"limit": bounded_limit, "offset": bounded_offset},
             ).fetchall()
         return [_serialized_row(row) for row in rows]
@@ -312,28 +406,28 @@ class ManagedState:
     def get_entry(self, entry_id: int) -> dict[str, Any] | None:
         from sqlalchemy import text
 
-        with self._require_engine().connect() as connection:
+        with self._owned_connection() as connection:
             row = connection.execute(
-                text("SELECT * FROM entries WHERE id = :id"), {"id": entry_id}
+                text("SELECT id, ts, raw, clean, level, app, client_id, status, words FROM entries WHERE id = :id"), {"id": entry_id}
             ).fetchone()
         return _serialized_row(row) if row else None
 
     def delete_entry(self, entry_id: int) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             connection.execute(text("DELETE FROM entries WHERE id = :id"), {"id": entry_id})
 
     def clear_entries(self) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             connection.execute(text("DELETE FROM entries"))
 
     def get_stats(self) -> dict[str, int]:
         from sqlalchemy import text
 
-        with self._require_engine().connect() as connection:
+        with self._owned_connection() as connection:
             row = connection.execute(text(
                 "SELECT COALESCE(SUM(words), 0) AS total_words, "
                 "COUNT(*) AS total_entries, COUNT(DISTINCT DATE(ts)) AS active_days, "
@@ -350,14 +444,14 @@ class ManagedState:
     def count_entries(self) -> int:
         from sqlalchemy import text
 
-        with self._require_engine().connect() as connection:
+        with self._owned_connection() as connection:
             return int(connection.execute(text("SELECT COUNT(*) FROM entries")).scalar_one())
 
     # Snippets and settings ------------------------------------------
     def list_snippets(self) -> list[dict[str, str]]:
         from sqlalchemy import text
 
-        with self._require_engine().connect() as connection:
+        with self._owned_connection() as connection:
             rows = connection.execute(text(
                 "SELECT name, shortcut, expanded_text AS text FROM snippets ORDER BY id"
             )).fetchall()
@@ -366,11 +460,12 @@ class ManagedState:
     def upsert_snippet(self, name: str, shortcut: str, normalized: str, expanded: str) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        conflict_key = "owner_id, normalized_shortcut" if self._ownership_migrated else "normalized_shortcut"
+        with self._owned_connection() as connection:
             connection.execute(text(
                 "INSERT INTO snippets (name, shortcut, normalized_shortcut, expanded_text) "
                 "VALUES (:name, :shortcut, :normalized, :expanded) "
-                "ON CONFLICT (normalized_shortcut) DO UPDATE SET "
+                f"ON CONFLICT ({conflict_key}) DO UPDATE SET "
                 "name = EXCLUDED.name, shortcut = EXCLUDED.shortcut, "
                 "expanded_text = EXCLUDED.expanded_text, updated_at = CURRENT_TIMESTAMP"
             ), {"name": name, "shortcut": shortcut, "normalized": normalized, "expanded": expanded})
@@ -378,7 +473,7 @@ class ManagedState:
     def update_snippet(self, index: int, name: str, shortcut: str, normalized: str, expanded: str) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             snippet_id = connection.execute(text(
                 "SELECT id FROM snippets ORDER BY id LIMIT 1 OFFSET :offset"
             ), {"offset": index}).scalar_one_or_none()
@@ -393,7 +488,7 @@ class ManagedState:
     def delete_snippet(self, index: int) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             snippet_id = connection.execute(text(
                 "SELECT id FROM snippets ORDER BY id LIMIT 1 OFFSET :offset"
             ), {"offset": index}).scalar_one_or_none()
@@ -404,6 +499,12 @@ class ManagedState:
     def get_settings(self) -> dict[str, Any]:
         from sqlalchemy import text
 
+        if account_owner.get():
+            try:
+                with self._owned_connection() as connection:
+                    return dict(connection.execute(text("SELECT key, value FROM app_settings")).all())
+            except Exception as exc:
+                raise ManagedStateError("Could not read account settings.") from exc
         with self._settings_lock:
             if self._settings_cache is not None and time.monotonic() - self._settings_cached_at < 2:
                 return dict(self._settings_cache)
@@ -417,15 +518,21 @@ class ManagedState:
             return dict(self._settings_cache)
 
     def set_setting(self, key: str, value: Any) -> None:
+        self.set_settings({key: value})
+
+    def set_settings(self, settings: dict[str, Any]) -> None:
         from sqlalchemy import text
 
+        if not settings:
+            return
+        conflict_key = "owner_id, key" if self._ownership_migrated else "key"
         with self._settings_lock:
-            with self._require_engine().begin() as connection:
+            with self._owned_connection() as connection:
                 connection.execute(text(
                     "INSERT INTO app_settings (key, value) VALUES (:key, CAST(:value AS JSONB)) "
-                    "ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, "
+                    f"ON CONFLICT ({conflict_key}) DO UPDATE SET value=EXCLUDED.value, "
                     "updated_at=CURRENT_TIMESTAMP"
-                ), {"key": key, "value": json.dumps(value)})
+                ), [{"key": key, "value": json.dumps(value)} for key, value in settings.items()])
             self._settings_cache = None
 
 
@@ -437,7 +544,8 @@ class ManagedState:
             raise ManagedStateError("Cloud Storage has not been initialized.")
         upload_id = uuid.uuid4()
         now = datetime.now(timezone.utc)
-        object_name = f"uploads/{now:%Y/%m/%d}/{upload_id}.wav"
+        prefix = "account-recordings" if account_owner.get() else "uploads"
+        object_name = f"{prefix}/{now:%Y/%m/%d}/{upload_id}.wav"
         safe_name = _safe_original_filename(original_filename)
         values = {
             "id": upload_id,
@@ -446,7 +554,7 @@ class ManagedState:
             "original_filename": safe_name,
             "size_bytes": len(payload),
         }
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             connection.execute(text(
                 "INSERT INTO uploads (id, bucket, object_name, original_filename, "
                 "content_type, size_bytes, status) VALUES (:id, :bucket, :object_name, "
@@ -461,12 +569,12 @@ class ManagedState:
                 if_generation_match=0,
                 timeout=60,
             )
-            with self._require_engine().begin() as connection:
+            with self._owned_connection() as connection:
                 connection.execute(text(
                     "UPDATE uploads SET status='stored' WHERE id=:id"
                 ), {"id": upload_id})
         except Exception as exc:
-            with self._require_engine().begin() as connection:
+            with self._owned_connection() as connection:
                 connection.execute(text(
                     "UPDATE uploads SET status='failed', error_message=:error WHERE id=:id"
                 ), {"id": upload_id, "error": type(exc).__name__})
@@ -483,7 +591,7 @@ class ManagedState:
     def complete_upload(self, upload_id: str, history_id: int | None) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             connection.execute(text(
                 "UPDATE uploads SET status='completed', history_id=:history_id, "
                 "completed_at=CURRENT_TIMESTAMP WHERE id=:id"
@@ -492,11 +600,77 @@ class ManagedState:
     def fail_upload(self, upload_id: str, reason: str) -> None:
         from sqlalchemy import text
 
-        with self._require_engine().begin() as connection:
+        with self._owned_connection() as connection:
             connection.execute(text(
                 "UPDATE uploads SET status='failed', error_message=:reason, "
                 "completed_at=CURRENT_TIMESTAMP WHERE id=:id"
             ), {"id": uuid.UUID(upload_id), "reason": reason[:500]})
+
+    def list_recordings(self) -> list[dict[str, Any]]:
+        from sqlalchemy import text
+
+        with self._owned_connection() as connection:
+            rows = connection.execute(text("""
+                SELECT id, history_id, original_filename, created_at
+                FROM uploads WHERE status = 'completed'
+                  AND created_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+                ORDER BY created_at DESC LIMIT 200
+            """)).all()
+        return [_serialized_row(row) for row in rows]
+
+    def read_recording(self, recording_id: uuid.UUID) -> bytes | None:
+        from google.api_core.exceptions import NotFound
+        from sqlalchemy import text
+
+        with self._owned_connection() as connection:
+            obj = connection.execute(text("""
+                SELECT object_name FROM uploads WHERE id = :id AND status = 'completed'
+                  AND created_at > CURRENT_TIMESTAMP - INTERVAL '7 days'
+            """), {"id": recording_id}).scalar_one_or_none()
+        if obj is None:
+            return None
+        try:
+            return self._bucket.blob(obj).download_as_bytes(timeout=15)
+        except NotFound:
+            return None
+
+    def remove_recording(self, recording_id: uuid.UUID) -> bool:
+        from google.api_core.exceptions import NotFound
+        from sqlalchemy import text
+
+        with self._owned_connection() as connection:
+            obj = connection.execute(text(
+                "SELECT object_name FROM uploads WHERE id = :id"
+            ), {"id": recording_id}).scalar_one_or_none()
+        if obj is None:
+            return False
+        try:
+            self._bucket.blob(obj).delete(timeout=15)
+        except NotFound:
+            pass
+        with self._owned_connection() as connection:
+            connection.execute(text("DELETE FROM uploads WHERE id = :id"), {"id": recording_id})
+        return True
+
+    def remove_transcript_recordings(self, entry_id: int) -> None:
+        from sqlalchemy import text
+
+        with self._owned_connection() as connection:
+            ids = connection.execute(text(
+                "SELECT id FROM uploads WHERE history_id = :history_id"
+            ), {"history_id": entry_id}).scalars().all()
+        for recording_id in ids:
+            self.remove_recording(recording_id)
+
+    def remove_all_transcript_recordings(self) -> None:
+        from sqlalchemy import text
+
+        with self._owned_connection() as connection:
+            ids = connection.execute(text(
+                "SELECT id FROM uploads WHERE history_id IS NOT NULL"
+            )).scalars().all()
+        for recording_id in ids:
+            self.remove_recording(recording_id)
 
 
 def initialize_managed_state() -> ManagedState:

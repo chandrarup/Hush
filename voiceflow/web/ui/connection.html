@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<!-- Microphone icon: Lucide mic.
+Source: https://github.com/lucide-icons/lucide/tree/9cb3934c3628dfe3fbb34bc4c12209b2cee3a49f/icons
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Additional license notice:
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hush account</title>
+  <style>
+    :root { color-scheme:light dark; font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; --bg:#f8f8fb; --surface:#fff; --ink:#20202a; --muted:#656574; --line:#e6e5ed; --accent:#6957dd; }
+    * { box-sizing:border-box; }
+    body { margin:0; min-height:100svh; display:grid; place-items:center; padding:28px 20px; background:var(--bg); color:var(--ink); }
+    main { width:min(100%,440px); padding:36px; border:1px solid var(--line); border-radius:20px; background:var(--surface); box-shadow:0 12px 48px #25204008; }
+    .brand { display:flex; align-items:center; gap:10px; margin-bottom:32px; font-weight:650; }
+    .brand svg { width:34px; height:34px; padding:7px; border-radius:10px; color:var(--accent); background:#eeecfa; }
+    h1 { font-size:26px; line-height:1.25; letter-spacing:-.6px; margin:0 0 12px; }
+    #account-status { color:var(--muted); margin:0 0 26px; min-height:24px; overflow-wrap:anywhere; }
+    form:not([hidden]) { display:grid; gap:8px; }
+    label { font-size:13px; font-weight:600; }
+    input, button { font:inherit; border-radius:10px; min-height:46px; }
+    input { width:100%; padding:10px 12px; border:1px solid var(--line); background:var(--surface); color:var(--ink); margin-bottom:12px; }
+    button { padding:11px 18px; border:1px solid transparent; background:var(--accent); color:#fff; font-weight:600; cursor:pointer; }
+    button:disabled { opacity:.6; cursor:wait; }
+    :focus-visible { outline:3px solid #a69bf0; outline-offset:3px; }
+    #account-desktop { width:100%; }
+    #account-sign-out { width:100%; margin-top:10px; background:transparent; border-color:var(--line); color:var(--muted); }
+    .account-note { border-top:1px solid var(--line); margin:26px 0 0; padding-top:18px; color:var(--muted); font-size:12px; }
+    [hidden] { display:none !important; }
+    @media(prefers-color-scheme:dark) { :root { --bg:#141418; --surface:#1d1d24; --ink:#f2f1f8; --muted:#b1afc1; --line:#36353f; --accent:#7866e8; } .brand svg { background:#302b49; color:#c2b9ff; } }
+    @media(max-width:480px) { main { padding:28px 24px; } }
+  </style>
+
+</head>
+<body>
+  <main>
+    <div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg>Hush</div>
+    <h1>Return to Hush</h1>
+    <p id="account-status" role="status">Your connection request was received. Hush is finishing sign-in on this Mac.</p>
+    <div style="padding:16px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+      <strong>Check your dashboard</strong><br>
+      <span style="color:var(--muted)">Switch to your Hush dashboard tab. When it shows “Hush Cloud connected,” you’re ready to dictate.</span>
+    </div>
+    <p class="account-note">You can close this tab. If sign-in fails, use “Sign in to Hush” in the dashboard to try again.</p>
+  </main>
+</body>
+</html>

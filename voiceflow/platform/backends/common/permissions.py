@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import sys
 
 from ....config.paths import DATA_DIR, ONBOARDED_PATH
@@ -40,6 +41,7 @@ class DesktopPermissions:
         )
         self._onboarding_in_progress_flag = self._data_dir / ".onboarding_in_progress"
         self._install_marker_flag = self._data_dir / ".installed_bundle"
+        self._onboarding_step_path = self._data_dir / ".onboarding_step"
         self._permission_guide = permission_guide
 
     def is_first_launch(self) -> bool:
@@ -59,6 +61,7 @@ class DesktopPermissions:
         self._data_dir.mkdir(parents=True, exist_ok=True)
         self._onboarded_flag.touch()
         self._onboarding_in_progress_flag.unlink(missing_ok=True)
+        self._onboarding_step_path.unlink(missing_ok=True)
         install_marker = _packaged_app_install_marker()
         if install_marker is not None:
             self._install_marker_flag.write_text(install_marker, encoding="utf-8")
@@ -70,6 +73,23 @@ class DesktopPermissions:
 
     def is_onboarding_in_progress(self) -> bool:
         return self._onboarding_in_progress_flag.exists()
+
+    def onboarding_step(self) -> int:
+        try:
+            step = json.loads(self._onboarding_step_path.read_text())
+            if type(step) is int and 1 <= step <= 5:
+                return step
+        except (OSError, ValueError):
+            pass
+        return 2 if self.is_onboarding_in_progress() else 1
+
+    def save_onboarding_step(self, step: int) -> None:
+        if type(step) is not int or not 1 <= step <= 5:
+            raise ValueError("Choose a setup step from 1 to 5.")
+        self.begin_onboarding()
+        temporary = self._onboarding_step_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(step), encoding="utf-8")
+        temporary.replace(self._onboarding_step_path)
 
     def check_accessibility_permission(self) -> bool:
         return True

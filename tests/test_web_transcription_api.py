@@ -259,7 +259,7 @@ def test_overlapping_transcriptions_keep_processing_status(monkeypatch):
     events = []
     monkeypatch.setattr(api_server, "push_event", events.append)
     monkeypatch.setitem(api_server._state, "status", "idle")
-    monkeypatch.setattr(api_server, "_web_active_transcriptions", 0)
+    monkeypatch.setattr(api_server, "_web_active_transcriptions", {})
 
     api_server._change_web_transcription_count(1)
     api_server._change_web_transcription_count(1)

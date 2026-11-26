@@ -185,8 +185,16 @@ def _cloud_settings() -> dict:
     }
 
 
+_desktop_account = None
+
+
+def _uses_account_auth() -> bool:
+    return _config.get("cloud", {}).get("account_mode") is True or os.getenv("HUSH_ACCOUNT_MODE") == "1"
+
+
 def _handle_partial(text: str) -> None:
-    print(f"[main] PARTIAL: {text}")
+    if not _uses_account_auth():
+        print(f"[main] PARTIAL: {text}")
     _api.push_event({"type": "partial_transcript", "text": text})
 
 
@@ -200,9 +208,14 @@ def _set_activity_state(state: str) -> None:
 
 def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
     settings = _cloud_settings()
+    token = settings["token"]
+    if _uses_account_auth():
+        if _desktop_account is None:
+            raise CloudTranscriptionError("Hush account sign-in is unavailable. Check your cloud settings and Keychain.")
+        token = _desktop_account.recording_token(60 + settings["final_timeout"])
     return CloudTranscriptionSession(
         base_url=settings["base_url"],
-        token=settings["token"],
+        token=token,
         client_id=settings["client_id"],
         app_context=app_context,
         cleanup_level=_config.get("llm", {}).get("cleanup_level", "light"),
@@ -220,11 +233,14 @@ def _finish_cloud_session(session: CloudTranscriptionSession) -> None:
         result = session.finish()
         raw_text = str(result.get("raw", "")).strip()
         clean_text = str(result.get("text", "")).strip()
+        _api.update_state(last_desktop_transcript=clean_text)
+        _api.push_event({"type": "final_transcript", "text": clean_text})
         if not clean_text:
             print("[main] Cloud returned no speech to insert.")
             return
 
-        print(f"[main] FINAL: {clean_text}")
+        if not _uses_account_auth():
+            print(f"[main] FINAL: {clean_text}")
         metrics = session.latency_metrics
         print(
             "[main] LATENCY "
@@ -513,7 +529,7 @@ def _start_listener():
 # ──────────────────────────────────────────────────────────────────── #
 
 def main():
-    global _config, _recorder, _hotkey_target
+    global _config, _recorder, _hotkey_target, _desktop_account
 
     configure_runtime_environment()
 
@@ -524,6 +540,18 @@ def main():
     # ── Config ───────────────────────────────────────────────────────
     _config = load_config()
     cloud_settings = _cloud_settings()
+    if _uses_account_auth():
+        if _platform.name == "macOS":
+            from ..core.desktop_account import DesktopAccount
+            from ..platform.backends.macos.keychain import Keychain
+
+            try:
+                _desktop_account = DesktopAccount(cloud_settings["base_url"], Keychain(cloud_settings["base_url"].rstrip("/")))
+            except (OSError, RuntimeError, ValueError):
+                print("[main] Account sign-in could not initialize. Check the HTTPS cloud address and unlock the Keychain.")
+        if _desktop_account is None:
+            _api.update_state(desktop_account_error="Check the HTTPS Hush Cloud address and unlock your macOS Keychain.")
+        _api.register_desktop_account(_desktop_account)
 
     # ── Local dashboard and onboarding ───────────────────────────────
     # Start the local permissions/settings UI before registering the hotkey.
@@ -534,7 +562,10 @@ def main():
     if resuming_onboarding:
         _api.begin_onboarding_reconnect_window()
     if first_launch:
-        _platform.permissions.begin_onboarding()
+        if resuming_onboarding:
+            _platform.permissions.begin_onboarding()
+        else:
+            _platform.permissions.save_onboarding_step(1)
 
     _api.start_server(port=dashboard_port, history_enabled=False)
     _api.update_state(
