@@ -42,6 +42,19 @@ async page => {
       const max = await tab.evaluate(()=>{window.sampleScroll=false;return Math.max(...window.scrollFrames)});
       assert(max===0,`No intermediate scroll during dictation/history refresh at ${viewport.width}px (max ${max}px)`);
       await tab.locator('.nav-item[data-page="history"]').click();
+      await tab.locator('#page-history .page-title').click();
+      await tab.evaluate(()=>{
+        window.scrollFrames=[];window.sampleScroll=true;
+        const sample=()=>{
+          if(!window.sampleScroll)return;
+          window.scrollFrames.push(Math.max(window.scrollY,document.querySelector('#page-history').scrollTop));
+          requestAnimationFrame(sample);
+        };sample();
+      });
+      for(let i=0;i<8;i++) await unicodeKey(' ');
+      await tab.waitForTimeout(400);
+      const historyMax=await tab.evaluate(()=>{window.sampleScroll=false;return Math.max(...window.scrollFrames)});
+      assert(historyMax===0,`History stays at the top during dictated output at ${viewport.width}px (max ${historyMax}px)`);
       const search=tab.locator('#search-input');await search.fill('hello');
       await unicodeKey(' ');await tab.keyboard.type('world');
       assert(await search.inputValue()==='hello world',`Dictated spaces still work in text fields at ${viewport.width}px`);
