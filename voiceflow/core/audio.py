@@ -24,6 +24,14 @@ DTYPE = "float32"
 BLOCKSIZE = 1024  # frames per callback (~64 ms at 16kHz)
 
 
+def to_pcm16(chunk: np.ndarray) -> bytes:
+    """Little-endian int16 mono bytes: half the float32 wire size, lossless for 16-bit mics."""
+    mono = np.asarray(chunk, dtype=np.float32)
+    if mono.ndim > 1:
+        mono = mono[:, 0]
+    return (np.clip(mono, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
 class AudioRecorder:
     """Thread-safe push-to-talk recorder."""
 

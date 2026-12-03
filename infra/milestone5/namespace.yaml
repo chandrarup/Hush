@@ -35,5 +35,14 @@ data:
   OPENBLAS_NUM_THREADS: '1'
   MKL_NUM_THREADS: '1'
   HUSH_WARM_MODEL: '1'
+  # Speech recognition backend: gemini-live | whisper. Whisper stays loaded as the
+  # per-request fallback; ./asr-backend.sh whisper is the full rollback.
+  HUSH_ASR_BACKEND: gemini-live
+  HUSH_GEMINI_LIVE_MODEL: gemini-3.5-transcribe-live
+  HUSH_GEMINI_LOCATION: global
+  HUSH_GEMINI_PREWARM: '1'
+  HUSH_CLEANUP_PROVIDER: gemini
+  HUSH_CLEANUP_MODEL: gemini-3.5-flash-lite
+  HUSH_CLEANUP_TIMEOUT_SECONDS: '2.5'
   HF_HUB_OFFLINE: '1'
   HF_HUB_DISABLE_TELEMETRY: '1'

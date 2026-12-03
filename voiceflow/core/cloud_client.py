@@ -12,6 +12,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import numpy as np
 
+from .audio import to_pcm16
+
+WIRE_ENCODINGS = {"float32le", "s16le"}
 
 _END_OF_AUDIO = object()
 
@@ -58,6 +61,7 @@ class CloudTranscriptionSession:
         final_timeout: float = 90,
         on_partial: Callable[[str], None] | None = None,
         on_partial_event: Callable[[dict], None] | None = None,
+        encoding: str = "s16le",
     ):
         if not token.strip():
             raise CloudTranscriptionError("Set cloud.token before starting cloud dictation.")
@@ -67,6 +71,7 @@ class CloudTranscriptionSession:
         self._app_context = dict(app_context)
         self._cleanup_level = cleanup_level
         self._sample_rate = sample_rate
+        self._encoding = encoding if encoding in WIRE_ENCODINGS else "s16le"
         self._connect_timeout = connect_timeout
         self._final_timeout = final_timeout
         self._on_partial = on_partial
@@ -106,7 +111,7 @@ class CloudTranscriptionSession:
                 "client_id": self._client_id,
                 "sample_rate": self._sample_rate,
                 "channels": 1,
-                "encoding": "float32le",
+                "encoding": self._encoding,
                 "cleanup_level": self._cleanup_level,
                 "context": self._app_context,
             }))
@@ -135,11 +140,15 @@ class CloudTranscriptionSession:
         """Queue one sounddevice callback block without blocking the audio thread."""
         if self._closed or self._complete.is_set():
             return
-        mono = np.asarray(chunk, dtype="<f4")
-        if mono.ndim > 1:
-            mono = mono[:, 0]
+        if self._encoding == "s16le":
+            payload = to_pcm16(chunk)
+        else:
+            mono = np.asarray(chunk, dtype="<f4")
+            if mono.ndim > 1:
+                mono = mono[:, 0]
+            payload = np.ascontiguousarray(mono).tobytes()
         try:
-            self._send_queue.put_nowait(np.ascontiguousarray(mono).tobytes())
+            self._send_queue.put_nowait(payload)
         except queue.Full:
             self._fail("The cloud connection could not keep up with microphone audio.")
 

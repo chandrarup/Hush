@@ -29,6 +29,19 @@ DEFAULT_CONFIG = {
         "client_id": "",
         "connect_timeout_seconds": 5,
         "final_timeout_seconds": 90,
+        # The server must accept s16le before desktops switch to it.
+        "wire_encoding": "s16le",
+    },
+    # Cloud server ASR. Each key can be overridden by the HUSH_* variable named
+    # in voiceflow.config.cloud_asr so GKE can switch backends without a rebuild.
+    "cloud_asr": {
+        "backend": "whisper",  # whisper | gemini-live
+        "gemini_model": "gemini-3.5-transcribe-live",
+        "gemini_location": "global",
+        "gemini_prewarm": True,
+        "cleanup_timeout_seconds": 2.5,
+        "cleanup_provider": "local",  # local (Docker LLM / Ollama) | gemini
+        "cleanup_model": "gemini-3.5-flash-lite",
     },
     "ui": {
         "show_notification": True,

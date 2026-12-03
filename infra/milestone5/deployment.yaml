@@ -45,6 +45,16 @@ spec:
           envFrom:
             - configMapRef:
                 name: hush-config
+          env:
+            - name: HUSH_IDENTITY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hush-identity
+                  key: api-key
+            - name: HUSH_EARLY_TRANSCRIPT
+              value: '1'
+            - name: HUSH_LATENCY_METRICS
+              value: '1'
           resources:
             requests:
               cpu: '1'

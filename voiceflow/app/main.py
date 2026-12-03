@@ -182,6 +182,7 @@ def _cloud_settings() -> dict:
         "client_id": client_id,
         "connect_timeout": float(cloud.get("connect_timeout_seconds", 5)),
         "final_timeout": float(cloud.get("final_timeout_seconds", 90)),
+        "encoding": str(cloud.get("wire_encoding", "s16le")),
     }
 
 
@@ -216,6 +217,7 @@ def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
         connect_timeout=settings["connect_timeout"],
         final_timeout=settings["final_timeout"],
         on_partial_event=_api.push_event,
+        encoding=settings["encoding"],
     )
 
 
