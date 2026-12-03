@@ -201,7 +201,6 @@ class WhisperTranscriber:
 # ──────────────────────────────────────────────────────────────────── #
 
 GEMINI_SAMPLE_RATE = 16_000
-_END = object()
 
 
 @dataclass
@@ -220,7 +219,8 @@ class GeminiLiveTranscriber:
     """
 
     FINAL_TIMEOUT_S = 8.0
-    MAX_IDLE_S = 120.0
+    # Gemini closes Live sessions idle for 45-60 s (1008 "session idle timeout").
+    MAX_IDLE_S = 40.0
     # Shorter recordings are accidental taps: no speech can be recognised.
     MIN_AUDIO_S = 0.3
     # int16 peak below this is digital silence (about -66 dBFS).
@@ -292,7 +292,7 @@ class GeminiLiveTranscriber:
             self._pool[mode] = asyncio.create_task(self._connect(mode))
         return GeminiLiveSession(self, mode, task, prewarmed, on_interim)
 
-    async def maintain(self, modes: tuple[str, ...], interval_s: float = 30.0) -> None:
+    async def maintain(self, modes: tuple[str, ...], interval_s: float = 10.0) -> None:
         """Keep one fresh pre-connected session per mode so idle replicas stay warm."""
         while True:
             for mode in modes:
@@ -313,16 +313,25 @@ class GeminiLiveTranscriber:
 
 
 class GeminiLiveSession:
-    """One push-to-talk turn: activity_start, PCM16 chunks, activity_end, final text."""
+    """One push-to-talk turn: activity_start, PCM16 chunks, activity_end, final text.
+
+    Every accepted chunk is kept for the turn (at most ~1.9 MB for 60 s), so a
+    pooled connection that Gemini already closed is replaced once and the
+    whole turn replayed before any text is lost.
+    """
 
     def __init__(self, owner: GeminiLiveTranscriber, mode: str, connect_task: asyncio.Task,
                  prewarmed: bool, on_interim: Callable[[str], None] | None):
         self._owner = owner
+        self._mode = mode
         self._smart = mode == "SMART"
         self._connect_task = connect_task
         self._on_interim = on_interim
-        self._queue: asyncio.Queue = asyncio.Queue()
-        self._sender = asyncio.create_task(self._send_loop())
+        self._accepted: list[bytes] = []
+        self._cursor = 0
+        self._wakeup = asyncio.Event()
+        self._end_requested = False
+        self._retried = False
         self._receiver: asyncio.Task | None = None
         self._manager = None
         self._session = None
@@ -335,6 +344,7 @@ class GeminiLiveSession:
         self._peak = 0
         self._closed = False
         self.timings: dict = {"prewarmed": prewarmed}
+        self._sender = asyncio.create_task(self._send_loop())
 
     @property
     def audio_seconds(self) -> float:
@@ -347,34 +357,82 @@ class GeminiLiveSession:
 
     def accept_chunk(self, pcm16: bytes) -> None:
         """Queue little-endian int16 mono audio; never blocks the caller."""
-        if self._closed or self._end_sent:
+        if self._closed or self._end_requested:
             return
         samples = np.frombuffer(pcm16, dtype="<i2")
         if samples.size:
             self._samples += samples.size
             self._peak = max(self._peak, int(np.abs(samples.astype(np.int32)).max()))
-        self._queue.put_nowait(pcm16)
+        self._accepted.append(pcm16)
+        self._wakeup.set()
 
-    async def _send_loop(self) -> None:
+    def _fail(self, exc: BaseException) -> None:
+        self._error = self._error or f"{type(exc).__name__}: {exc}"[:300]
+        self._done.set()
+
+    async def _open(self, connect_task: asyncio.Task) -> None:
         from google.genai import types
 
+        self._manager, self._session, connect_ms, connected_at = await connect_task
+        self.timings.setdefault("connect_ms", connect_ms)
+        self.timings.setdefault("pool_idle_ms", round((time.monotonic() - connected_at) * 1000, 1))
+        self._receiver = asyncio.create_task(self._receive_loop(self._session))
+        await self._session.send_realtime_input(activity_start=types.ActivityStart())
+
+    async def _pump(self) -> None:
+        from google.genai import types
+
+        while True:
+            while self._cursor < len(self._accepted):
+                await self._session.send_realtime_input(audio=types.Blob(
+                    data=self._accepted[self._cursor], mime_type=f"audio/pcm;rate={GEMINI_SAMPLE_RATE}"))
+                self._cursor += 1
+            if self._end_requested:
+                return
+            self._wakeup.clear()
+            if self._cursor >= len(self._accepted) and not self._end_requested:
+                await self._wakeup.wait()
+
+    async def _drop_connection(self) -> None:
+        if self._receiver is not None and not self._receiver.done():
+            self._receiver.cancel()
+        manager, self._manager, self._session = self._manager, None, None
+        if manager is not None:
+            try:
+                await manager.__aexit__(None, None, None)
+            except Exception:
+                pass
+
+    async def _reconnect(self, exc: BaseException) -> bool:
+        """Replace a dead connection once, before any transcript arrived, and replay the turn."""
+        if self._retried or self._finals or self._interim or self._closed:
+            return False
+        self._retried = True
+        self.timings["reconnected"] = type(exc).__name__
+        await self._drop_connection()
+        self._cursor = 0
+        self._end_sent = False
+        self._error = None
+        self._done.clear()
+        self._connect_task = asyncio.create_task(self._owner._connect(self._mode))
+        await self._open(self._connect_task)
+        return True
+
+    async def _send_loop(self) -> None:
         try:
-            self._manager, self._session, connect_ms, connected_at = await self._connect_task
-            self.timings["connect_ms"] = connect_ms
-            self.timings["pool_idle_ms"] = round((time.monotonic() - connected_at) * 1000, 1)
-            self._receiver = asyncio.create_task(self._receive_loop())
-            await self._session.send_realtime_input(activity_start=types.ActivityStart())
-            while True:
-                chunk = await self._queue.get()
-                if chunk is _END:
-                    return
-                await self._session.send_realtime_input(
-                    audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={GEMINI_SAMPLE_RATE}"))
+            try:
+                await self._open(self._connect_task)
+                await self._pump()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if not await self._reconnect(exc):
+                    raise
+                await self._pump()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._error = f"{type(exc).__name__}: {exc}"[:300]
-            self._done.set()
+            self._fail(exc)
 
     def _publish(self) -> None:
         if self._on_interim is not None:
@@ -383,10 +441,10 @@ class GeminiLiveSession:
             except Exception:
                 pass
 
-    async def _receive_loop(self) -> None:
+    async def _receive_loop(self, session) -> None:
         try:
             while not self._done.is_set():
-                async for message in self._session.receive():
+                async for message in session.receive():
                     activity = message.voice_activity
                     if activity is not None and self._end_sent and str(
                             activity.voice_activity_type).endswith("ACTIVITY_END"):
@@ -410,16 +468,24 @@ class GeminiLiveSession:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._error = f"{type(exc).__name__}: {exc}"[:300]
-            self._done.set()
+            # Before release a closed connection surfaces again on the next send,
+            # where the sender can replace it; afterwards it ends the turn.
+            if self._end_sent:
+                self._fail(exc)
+
+    async def _end_turn(self, deadline: float) -> None:
+        from google.genai import types
+
+        self._end_sent = True
+        await self._session.send_realtime_input(activity_end=types.ActivityEnd())
+        await asyncio.wait_for(self._done.wait(), max(deadline - time.monotonic(), 0.1))
 
     async def finalize(self) -> GeminiLiveResult:
         """Signal the key release and wait for the committed transcript."""
-        from google.genai import types
-
         started = time.monotonic()
-        self._end_sent = True
-        self._queue.put_nowait(_END)
+        deadline = started + self._owner.FINAL_TIMEOUT_S
+        self._end_requested = True
+        self._wakeup.set()
         if self.audio_seconds < self._owner.MIN_AUDIO_S or self._peak < self._owner.SILENT_PEAK:
             status = "too_short" if self.audio_seconds < self._owner.MIN_AUDIO_S else "silent"
             await self.close()
@@ -429,13 +495,21 @@ class GeminiLiveSession:
             await asyncio.wait_for(self._sender, self._owner.FINAL_TIMEOUT_S)
             if self._error is None:
                 self.timings["flush_ms"] = round((time.monotonic() - started) * 1000, 1)
-                await self._session.send_realtime_input(activity_end=types.ActivityEnd())
-                remaining = self._owner.FINAL_TIMEOUT_S - (time.monotonic() - started)
-                await asyncio.wait_for(self._done.wait(), max(remaining, 0.1))
+                try:
+                    await self._end_turn(deadline)
+                except asyncio.TimeoutError:
+                    raise
+                except Exception as exc:
+                    self._fail(exc)
+                if self._error is not None and not self.text():
+                    error = self._error
+                    if await self._reconnect(RuntimeError(error)):
+                        await self._pump()
+                        await self._end_turn(deadline)
         except asyncio.TimeoutError:
             status = "timeout"
         except Exception as exc:
-            self._error = self._error or f"{type(exc).__name__}: {exc}"[:300]
+            self._fail(exc)
         if self._error:
             status = "error"
         self.timings["finalize_ms"] = round((time.monotonic() - started) * 1000, 1)
@@ -448,17 +522,15 @@ class GeminiLiveSession:
             return
         self._closed = True
         self._done.set()
-        for task in (self._sender, self._receiver):
-            if task is not None and not task.done():
-                task.cancel()
-        if self._manager is not None:
-            try:
-                await self._manager.__aexit__(None, None, None)
-            except Exception:
-                pass
-        elif not self._connect_task.done():
+        self._wakeup.set()
+        if not self._sender.done():
+            self._sender.cancel()
+        opened = self._receiver is not None
+        if opened:
+            await self._drop_connection()
+        if not self._connect_task.done():
             self._connect_task.cancel()
-        else:
+        elif not opened:
             await GeminiLiveTranscriber._discard(self._connect_task)
 
 

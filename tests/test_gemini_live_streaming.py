@@ -277,6 +277,29 @@ def test_back_to_back_sessions_use_separate_connections():
     assert len({id(s) for s in client.sessions}) == len(client.sessions) >= 3
 
 
+def test_idle_closed_pooled_connection_is_replaced_and_turn_replayed():
+    client = FakeLiveClient(["", "Send the report."])
+
+    async def scenario():
+        transcriber = _transcriber(client)
+        transcriber._pool["SMART"] = asyncio.create_task(transcriber._connect("SMART"))
+        await asyncio.sleep(0.01)
+        dead = client.sessions[0]
+
+        async def closed(**kwargs):
+            raise ConnectionError("1008 session idle timeout reached")
+
+        dead.send_realtime_input = closed
+        result, _ = await _run_turn(transcriber, _speech(1.0))
+        await transcriber.close()
+        return result
+
+    result = asyncio.run(scenario())
+    assert (result.text, result.status) == ("Send the report.", "ok")
+    assert result.timings["reconnected"] == "ConnectionError"
+    assert client.sessions[1].audio_bytes == 32000, "the whole turn is replayed on the new connection"
+
+
 def test_audio_sent_before_connection_is_flushed_in_order():
     client = FakeLiveClient(["Send it now."], connect_delay=0.1)
     result, _ = asyncio.run(_run_turn(_transcriber(client), _speech(1.0)))
