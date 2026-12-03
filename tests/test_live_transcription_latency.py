@@ -1,6 +1,8 @@
 """Streaming contract regressions: receive audio continuously and finish promptly."""
 import threading
 import time
+import sqlite3
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -81,8 +83,86 @@ def test_release_reuses_preview_when_it_covers_all_received_audio(stream, monkey
     assert sizes == [16000], 'Releasing an unchanged recording should not decode it twice'
 
 
+def test_opt_in_segment_metadata_survives_finalization(stream, monkeypatch):
+    monkeypatch.setenv('HUSH_SEGMENT_PREVIEW', '1')
+    monkeypatch.setenv('HUSH_LATENCY_METRICS', '1')
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda _: 'Send this report to Alice tomorrow')
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as websocket:
+            start(websocket)
+            websocket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            preview = websocket.receive_json()
+            assert preview['revision'] == 1
+            assert preview['stable_text'] == ''
+            assert preview['provisional_text'] == 'Send this report to Alice tomorrow'
+            assert preview['is_final'] is False
+            websocket.send_json({'type': 'end_of_audio'})
+            final = websocket.receive_json()
+            assert final['revision'] > preview['revision']
+            assert final['is_final'] is True
+            assert final['timings']['cleanup_ms'] >= 0
+            assert final['history_id'] == 7
+
+
+def test_text_ready_arrives_while_history_write_is_blocked(stream, monkeypatch):
+    saving = threading.Event()
+    release = threading.Event()
+
+    def save(**_):
+        saving.set()
+        if not release.wait(3):
+            raise sqlite3.OperationalError('test did not release save')
+        return 7
+
+    monkeypatch.setenv('HUSH_EARLY_TRANSCRIPT', '1')
+    monkeypatch.setenv('HUSH_LATENCY_METRICS', '1')
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda _: 'hello')
+    monkeypatch.setattr(api_server._history, 'save_entry', save)
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as websocket:
+            start(websocket)
+            websocket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            assert websocket.receive_json()['type'] == 'partial_transcript'
+            websocket.send_json({'type': 'end_of_audio'})
+            try:
+                assert saving.wait(2)
+                ready = websocket.receive_json()
+                assert ready['type'] == 'transcript_ready'
+                assert ready['text'] == 'Hello.'
+                assert 'history_id' not in ready
+            finally:
+                release.set()
+            final = websocket.receive_json()
+    assert final['type'] == 'final_transcript'
+    assert final['session_id'] == ready['session_id']
+    assert final['history_id'] == 7
+    assert final['history_status'] == 'saved'
+    assert final['timings']['release_to_delivery_ms'] >= ready['timings']['release_to_text_ready_ms']
+
+
+def test_save_failure_preserves_already_ready_transcript(stream, monkeypatch):
+    def save(**_):
+        raise sqlite3.OperationalError('test storage failure')
+
+    monkeypatch.setenv('HUSH_EARLY_TRANSCRIPT', '1')
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda _: 'hello')
+    monkeypatch.setattr(api_server._history, 'save_entry', save)
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as websocket:
+            start(websocket)
+            websocket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            assert websocket.receive_json()['type'] == 'partial_transcript'
+            websocket.send_json({'type': 'end_of_audio'})
+            ready = websocket.receive_json()
+            final = websocket.receive_json()
+    assert ready['type'] == 'transcript_ready'
+    assert final['type'] == 'final_transcript'
+    assert final['text'] == ready['text']
+    assert final['history_id'] is None
+    assert final['history_status'] == 'failed'
+
+
 def test_final_text_is_delivered_before_recording_archive_finishes(stream, monkeypatch):
-    from types import SimpleNamespace
     archive_finished = threading.Event()
     release_archive = threading.Event()
 

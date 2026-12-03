@@ -188,6 +188,8 @@ nav { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 }
 .transcribe-result.error { color: var(--recording); }
 .live-transcript { min-height: 22px; }
+.live-provisional { opacity: 0.65; }
+.live-save-status { grid-column: 1 / -1; }
 .diagnostic-upload { margin-bottom: 28px; }
 .diagnostic-upload > summary {
   cursor: pointer; color: var(--text-3); font-size: 12px; font-weight: 600;
@@ -484,6 +486,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
         </div>
         <div class="transcribe-meta" id="live-session-client">No active session</div>
         <div class="transcribe-result live-transcript" id="live-transcript" role="status" aria-live="polite">Hold the Hush hotkey on an authorized computer to begin.</div>
+        <div class="transcribe-meta live-save-status" id="live-save-status" role="status" hidden></div>
       </section>
 
       <details class="diagnostic-upload">
@@ -682,6 +685,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
   </div><!-- /main -->
 </div><!-- /app -->
 
+<script src="/ui/live_transcript.js"></script>
 <script>
 const API = window.location.origin;
 const TOKEN_STORAGE_KEY = 'hush-team-token';
@@ -1394,7 +1398,29 @@ function updateLiveSession(session) {
     : 'Receiving microphone audio · ' + seconds + 's';
   client.textContent = session.client_id || 'Desktop client';
   transcript.classList.remove('error');
-  if (session.partial) transcript.textContent = session.partial;
+  if (session.partial) renderLivePreview({...session, text: session.partial});
+}
+
+let liveTranscriptRenderer = null;
+let savingSession = null;
+function getLiveTranscriptRenderer() {
+  if (!liveTranscriptRenderer) {
+    liveTranscriptRenderer = new HushLiveTranscript(document.getElementById('live-transcript'));
+  }
+  return liveTranscriptRenderer;
+}
+function renderLivePreview(event) {
+  if (savingSession && savingSession !== event.session_id) {
+    savingSession = null;
+    setLiveSaveStatus('');
+  }
+  getLiveTranscriptRenderer().preview(event);
+}
+
+function setLiveSaveStatus(text) {
+  const status = document.getElementById('live-save-status');
+  status.textContent = text;
+  status.hidden = !text;
 }
 
 // ── SSE live events ──────────────────────────────────────────────── //
@@ -1408,22 +1434,42 @@ function handleServerEvent(event) {
   if (event.session && event.type !== 'live_session') updateLiveSession(event.session);
   if (event.type === 'partial_transcript') {
     if (finalizedSessions.has(event.session_id)) return;
-    const transcript = document.getElementById('live-transcript');
-    transcript.classList.remove('error');
-    transcript.textContent = event.text || 'Listening...';
+    renderLivePreview(event);
+  }
+  if (event.type === 'transcript_ready') {
+    const receivedAt = performance.now();
+    if (!getLiveTranscriptRenderer().finish(event)) return;
+    markSessionFinal(event.session_id);
+    savingSession = event.session_id;
+    setLiveSaveStatus('Saving to history…');
+    updateLiveSession(null);
+    if (event.timings) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        performance.measure('hush-transcript-ready-render', {start: receivedAt, end: performance.now()});
+      }));
+    }
   }
   if (event.type === 'final_transcript') {
     markSessionFinal(event.session_id);
-    const transcript = document.getElementById('live-transcript');
-    transcript.classList.remove('error');
-    transcript.textContent = event.text || 'No speech detected.';
-    updateLiveSession(null);
+    const displayed = getLiveTranscriptRenderer().finish(event);
+    const acknowledged = Boolean(savingSession && savingSession === event.session_id);
+    if (acknowledged) {
+      savingSession = null;
+      setLiveSaveStatus(event.history_status === 'failed' ? 'Could not save to history.' : '');
+    } else if (displayed) {
+      setLiveSaveStatus(event.history_status === 'failed' ? 'Could not save to history.' : '');
+    }
+    if (!displayed && !acknowledged) return;
+    if (displayed) updateLiveSession(null);
     loadHome();
   }
   if (event.type === 'session_error') {
-    const transcript = document.getElementById('live-transcript');
-    transcript.textContent = event.message || 'Cloud transcription failed.';
-    transcript.classList.add('error');
+    if (savingSession && (!event.session_id || savingSession === event.session_id)) {
+      savingSession = null;
+      setLiveSaveStatus('History save was not confirmed.');
+      return;
+    }
+    getLiveTranscriptRenderer().finish({...event, message: event.message || 'Cloud transcription failed.'}, true);
     updateLiveSession(null);
   }
   if (event.type === 'new_entry') {

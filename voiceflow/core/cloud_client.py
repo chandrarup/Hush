@@ -57,6 +57,7 @@ class CloudTranscriptionSession:
         connect_timeout: float = 5,
         final_timeout: float = 90,
         on_partial: Callable[[str], None] | None = None,
+        on_partial_event: Callable[[dict], None] | None = None,
     ):
         if not token.strip():
             raise CloudTranscriptionError("Set cloud.token before starting cloud dictation.")
@@ -69,6 +70,7 @@ class CloudTranscriptionSession:
         self._connect_timeout = connect_timeout
         self._final_timeout = final_timeout
         self._on_partial = on_partial
+        self._on_partial_event = on_partial_event
         self._socket = None
         self._send_queue: queue.Queue[bytes | object] = queue.Queue(maxsize=256)
         self._complete = threading.Event()
@@ -79,6 +81,7 @@ class CloudTranscriptionSession:
         self._closed = False
         self._started_at: float | None = None
         self._first_partial_at: float | None = None
+        self._text_ready_at: float | None = None
         self._finish_requested_at: float | None = None
         self._completed_at: float | None = None
 
@@ -165,6 +168,7 @@ class CloudTranscriptionSession:
         """Return client-observed latency values in milliseconds."""
         first_partial_ms = None
         release_to_final_ms = None
+        release_to_text_ready_ms = None
         if self._started_at is not None and self._first_partial_at is not None:
             first_partial_ms = round((self._first_partial_at - self._started_at) * 1000, 1)
         if self._finish_requested_at is not None and self._completed_at is not None:
@@ -172,9 +176,12 @@ class CloudTranscriptionSession:
                 (self._completed_at - self._finish_requested_at) * 1000,
                 1,
             )
+        if self._finish_requested_at is not None and self._text_ready_at is not None:
+            release_to_text_ready_ms = round((self._text_ready_at - self._finish_requested_at) * 1000, 1)
         return {
             "first_partial_ms": first_partial_ms,
             "release_to_final_ms": release_to_final_ms,
+            "release_to_text_ready_ms": release_to_text_ready_ms,
         }
 
     def abort(self) -> None:
@@ -204,6 +211,12 @@ class CloudTranscriptionSession:
                         self._first_partial_at = time.monotonic()
                     if text and self._on_partial is not None:
                         self._on_partial(text)
+                    if text and self._on_partial_event is not None:
+                        self._on_partial_event(event)
+                elif event_type == "transcript_ready":
+                    self._text_ready_at = time.monotonic()
+                    if self._on_partial_event is not None:
+                        self._on_partial_event(event)
                 elif event_type == "final_transcript":
                     self._result = event
                     self._completed_at = time.monotonic()

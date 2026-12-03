@@ -192,12 +192,6 @@ def _uses_account_auth() -> bool:
     return _config.get("cloud", {}).get("account_mode") is True or os.getenv("HUSH_ACCOUNT_MODE") == "1"
 
 
-def _handle_partial(text: str) -> None:
-    if not _uses_account_auth():
-        print(f"[main] PARTIAL: {text}")
-    _api.push_event({"type": "partial_transcript", "text": text})
-
-
 def _set_activity_state(state: str) -> None:
     """Publish one consistent state to polling, live events, and the native HUD."""
     updated_at = time.time() * 1000
@@ -221,7 +215,7 @@ def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
         cleanup_level=_config.get("llm", {}).get("cleanup_level", "light"),
         connect_timeout=settings["connect_timeout"],
         final_timeout=settings["final_timeout"],
-        on_partial=_handle_partial,
+        on_partial_event=_api.push_event,
     )
 
 
@@ -234,7 +228,12 @@ def _finish_cloud_session(session: CloudTranscriptionSession) -> None:
         raw_text = str(result.get("raw", "")).strip()
         clean_text = str(result.get("text", "")).strip()
         _api.update_state(last_desktop_transcript=clean_text)
-        _api.push_event({"type": "final_transcript", "text": clean_text})
+        preview_metadata = {
+            key: result[key]
+            for key in ("session_id", "segment_id", "revision", "is_final", "history_status")
+            if key in result
+        }
+        _api.push_event({"type": "final_transcript", "text": clean_text, **preview_metadata})
         if not clean_text:
             print("[main] Cloud returned no speech to insert.")
             return

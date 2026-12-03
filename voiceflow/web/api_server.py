@@ -24,6 +24,7 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -1217,8 +1218,15 @@ if _FASTAPI_OK:
         last_partial_at = 0.0
         last_partial_text = ""
         partial_task: asyncio.Task | None = None
+        ready_snapshot: asyncio.Task | None = None
         session_registered = False
         final_sent = False
+        from ..core.live_preview import TranscriptPreview
+
+        preview_state = TranscriptPreview() if os.getenv("HUSH_SEGMENT_PREVIEW") == "1" else None
+        early_transcript = os.getenv("HUSH_EARLY_TRANSCRIPT") == "1"
+        latency_metrics = os.getenv("HUSH_LATENCY_METRICS") == "1"
+        timings = {}
         owner_scope = account_owner.set(owner)
         next_check = time.monotonic() + 2
 
@@ -1235,29 +1243,36 @@ if _FASTAPI_OK:
                     # Dictation remains usable if the optional preview relay is unavailable.
                     print("[api] Could not share the live preview across replicas.")
 
-        async def transcribe_partial(audio):
+        async def emit_partial(text, end_sample):
             nonlocal last_partial_text
-            text = await asyncio.to_thread(_transcribe_web_audio, audio)
             await verify_session()
             if text and text != last_partial_text:
                 last_partial_text = text
-                _set_cloud_session(session_id, partial=text)
+                metadata = preview_state.update(text, end_sample) if preview_state else {}
+                _set_cloud_session(session_id, partial=text, **metadata)
                 event = {
                     "type": "partial_transcript", "session_id": session_id,
-                    "client_id": client_id, "text": text,
+                    "client_id": client_id, "text": text, **metadata,
                 }
                 await websocket.send_json(event)
                 push_event(event)
                 await share_preview({**event, "session": {
                     "session_id": session_id, "client_id": client_id,
-                    "status": "recording", "seconds": round(audio.size / _WEB_AUDIO_SAMPLE_RATE, 1), "partial": text,
+                    "status": "recording", "seconds": round(end_sample / _WEB_AUDIO_SAMPLE_RATE, 1), "partial": text,
+                    **metadata,
                 }})
+
+        async def transcribe_partial(audio):
+            text = await asyncio.to_thread(_transcribe_web_audio, audio)
+            await emit_partial(text, audio.size)
             return text, audio.size
 
         try:
             try:
                 start_message = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=10))
-            except (json.JSONDecodeError, TypeError, ValueError):
+            except (TypeError, ValueError, asyncio.TimeoutError):
+                start_message = None
+            if not isinstance(start_message, dict):
                 await websocket.send_json({
                     "type": "error",
                     "message": "The cloud session start message is invalid.",
@@ -1285,7 +1300,6 @@ if _FASTAPI_OK:
             if owner:
                 saved = await asyncio.to_thread(get_managed_state().get_settings)
                 cleanup_level = saved.get("cleanup_level", "light")
-
             session_registered = True
             _set_cloud_session(
                 session_id,
@@ -1329,10 +1343,10 @@ if _FASTAPI_OK:
                     chunk = np.frombuffer(payload, dtype="<f4").copy()
                     if not np.isfinite(chunk).all():
                         raise WebAudioError("Audio chunks must contain finite samples.")
-                    audio_chunks.append(np.clip(chunk, -1.0, 1.0))
+                    chunk = np.clip(chunk, -1.0, 1.0)
+                    audio_chunks.append(chunk)
                     seconds = total_bytes / 4 / _WEB_AUDIO_SAMPLE_RATE
                     _set_cloud_session(session_id, seconds=round(seconds, 1))
-
                     now = time.monotonic()
                     if partial_task is not None and partial_task.done():
                         partial_task.result()  # Surface errors without dropping the audio receiver.
@@ -1356,45 +1370,75 @@ if _FASTAPI_OK:
                     raise WebAudioError("Cloud control message is invalid JSON.") from exc
                 if control.get("type") != "end_of_audio":
                     raise WebAudioError("Unsupported cloud control message.")
+                final_started = time.monotonic()
                 break
 
-            if not audio_chunks:
+            if not total_bytes:
                 raise WebAudioError("No microphone audio was received.")
 
             update_state(status="processing")
             _set_cloud_session(session_id, status="processing")
             push_event({"type": "status", "value": "processing"})
             audio = np.concatenate(audio_chunks)
+            end_sample = total_bytes // 4
+            asr_started = time.monotonic()
             partial_result = await partial_task if partial_task is not None else None
-            raw_text = partial_result[0] if partial_result and partial_result[1] == audio.size else await asyncio.to_thread(_transcribe_web_audio, audio)
+            raw_text = partial_result[0] if partial_result and partial_result[1] == end_sample else await asyncio.to_thread(_transcribe_web_audio, audio)
+            timings["final_asr_ms"] = round((time.monotonic() - asr_started) * 1000, 2)
             await verify_session()
             # Show the complete spoken words while cleanup and persistence finish.
             if raw_text and raw_text != last_partial_text:
                 preview = {"type": "partial_transcript", "session_id": session_id, "client_id": client_id, "text": raw_text}
+                if preview_state:
+                    preview.update(preview_state.update(raw_text, end_sample))
                 await websocket.send_json(preview)
                 push_event(preview)
             clean_text = ""
             history_id = None
+            history_status = None
             if raw_text:
+                cleanup_started = time.monotonic()
                 clean_text = await asyncio.to_thread(
-                    _clean_cloud_transcript,
-                    raw_text,
-                    cleanup_level,
-                    app_name or None,
+                    _clean_cloud_transcript, raw_text, cleanup_level, app_name or None,
                 )
+                timings["cleanup_ms"] = round((time.monotonic() - cleanup_started) * 1000, 2)
                 await verify_session()
-                history_id = await asyncio.to_thread(
-                    _history.save_entry, raw=raw_text,
-                    clean=clean_text,
-                    level=cleanup_level,
-                    app=app_name or None,
-                    client_id=client_id,
-                    status="final",
-                )
+                if early_transcript and clean_text:
+                    ready_event = {
+                        "type": "transcript_ready",
+                        "session_id": session_id,
+                        "client_id": client_id,
+                        "text": clean_text,
+                    }
+                    if latency_metrics:
+                        timings["release_to_text_ready_ms"] = round((time.monotonic() - final_started) * 1000, 2)
+                        ready_event["timings"] = dict(timings)
+                    await websocket.send_json(ready_event)
+                    push_event(ready_event)
+                    if owner:
+                        ready_snapshot = asyncio.create_task(share_preview(ready_event))
+                history_started = time.monotonic()
+                try:
+                    history_id = await asyncio.to_thread(
+                        _history.save_entry, raw=raw_text,
+                        clean=clean_text,
+                        level=cleanup_level,
+                        app=app_name or None,
+                        client_id=client_id,
+                        status="final",
+                    )
+                    history_status = "saved"
+                except (ManagedStateError, SQLAlchemyError, OSError, sqlite3.Error):
+                    if not early_transcript:
+                        raise
+                    history_status = "failed"
+                    print("[api] Could not save history for a completed transcript.")
                 await verify_session()
-                entry = await asyncio.to_thread(_history.get_entry, history_id)
-                if entry:
-                    push_event({"type": "new_entry", "entry": entry})
+                timings["history_ms"] = round((time.monotonic() - history_started) * 1000, 2)
+                if not early_transcript:
+                    entry = await asyncio.to_thread(_history.get_entry, history_id)
+                    if entry:
+                        push_event({"type": "new_entry", "entry": entry})
 
             _set_cloud_session(session_id, status="final", partial=clean_text)
             activity = _cloud_activity_status()
@@ -1409,13 +1453,23 @@ if _FASTAPI_OK:
                 "history_id": history_id,
                 "words": len(clean_text.split()),
             }
+            if preview_state:
+                final_event.update(preview_state.finish())
+            if early_transcript and history_status:
+                final_event["history_status"] = history_status
+            if latency_metrics:
+                timings["audio_samples"] = end_sample
+                timings["release_to_delivery_ms"] = round((time.monotonic() - final_started) * 1000, 2)
+                final_event["timings"] = timings
             await websocket.send_json(final_event)
             final_sent = True
             push_event(final_event)
+            if ready_snapshot is not None:
+                await ready_snapshot  # Publish the terminal acknowledgment after the ready snapshot.
             await share_preview(final_event)
             # Archiving is still completed before releasing the work slot, but no
             # longer delays the text returned to the Mac or browser.
-            if raw_text and owner:
+            if raw_text and owner and history_id is not None:
                 try:
                     managed = get_managed_state()
                     recording = await asyncio.to_thread(
@@ -1452,6 +1506,8 @@ if _FASTAPI_OK:
             })
         finally:
             try:
+                if ready_snapshot is not None:
+                    await ready_snapshot
                 if partial_task is not None:
                     try:
                         await partial_task
