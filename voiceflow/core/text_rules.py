@@ -16,6 +16,7 @@ _PHRASE_FILLER = re.compile(r",?\s*\b(?:you know|i mean)\b,?", re.I)
 _COMMA_LIKE = re.compile(r"(?:(?<=^)|(?<=[,.;!?]))\s*like\s*,", re.I)
 _CORRECTION = re.compile(r"\b(?:actually\s+)?(?:scratch that|strike that|no wait|wait no)\b[,.]?\s*", re.I)
 _REPEAT = re.compile(r"\b(\w+)(?:\s+\1\b)+", re.I)
+_LIST_MARKER = re.compile(r"^(\s*(?:[-*•]|\d+[.)])\s+|)(.*)$")
 _ORDINALS = ("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
 _ORDINAL_ITEM = re.compile(
     r"(?:^|(?<=[.!?:;]\s))(?:" + "|".join(_ORDINALS) + r")(?:ly)?\s*[,:]\s*", re.I)
@@ -73,4 +74,11 @@ def _format_ordinal_list(text: str) -> str:
 def rule_cleanup(text: str) -> str:
     if not text or not text.strip():
         return ""
+    if "\n" in text.strip():
+        # Already structured (Gemini SMART formats dictated lists): clean each line, keep the layout.
+        lines = []
+        for line in text.strip().splitlines():
+            marker, body = _LIST_MARKER.match(line).groups()
+            lines.append(marker + _remove_disfluencies(body).rstrip(".") if body.strip() else line.strip())
+        return "\n".join(lines).replace(":.", ":")
     return _format_ordinal_list(_remove_disfluencies(text))

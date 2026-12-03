@@ -308,6 +308,11 @@ def test_tiers_off_low_bypass_and_medium_uses_rules(monkeypatch):
     assert rule_cleanup(raw) == "The report is ready."
 
 
+def test_medium_rules_keep_lists_gemini_already_structured():
+    smart = "My priorities for today:\n1. Finish the API docs\n2. Um, review the the PR\n- ship it"
+    assert rule_cleanup(smart) == "My priorities for today:\n1. Finish the API docs\n2. Review the PR\n- Ship it"
+
+
 def test_tier_high_uses_gemini_with_timeout_fallback(monkeypatch):
     monkeypatch.setattr(api_server, "load_snippets", lambda: {})
     monkeypatch.setenv("HUSH_CLEANUP_PROVIDER", "gemini")
