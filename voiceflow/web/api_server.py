@@ -587,6 +587,42 @@ if _FASTAPI_OK:
                 record["error_class"] = error_class
             print(json.dumps(record, separators=(",", ":")), flush=True)
 
+    @app.middleware("http")
+    async def _log_http_request(request: Request, call_next):
+        """Write one safe, structured result for each HTTP request."""
+        started = time.monotonic()
+        request_id = uuid.uuid4().hex
+        status_code = 500
+        error_class = None
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        except Exception as exc:
+            error_class = type(exc).__name__
+            raise
+        finally:
+            route = next(
+                (candidate.path for candidate in app.routes
+                 if candidate.matches(request.scope)[0] == Match.FULL),
+                "<unmatched>",
+            )
+            record = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "severity": "ERROR" if status_code >= 500 else "INFO",
+                "event": "http_request",
+                "method": request.method,
+                "route": route,
+                "status_code": status_code,
+                "duration_ms": round((time.monotonic() - started) * 1000, 2),
+                "request_id": request_id,
+                "release_sha": os.getenv("HUSH_RELEASE_SHA", "unknown"),
+            }
+            if error_class:
+                record["error_class"] = error_class
+            print(json.dumps(record, separators=(",", ":")), flush=True)
+
     @app.on_event("startup")
     async def _startup():
         global _event_loop, _managed_startup_error

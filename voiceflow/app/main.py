@@ -200,6 +200,14 @@ def _set_activity_state(state: str) -> None:
     _api.push_event({"type": "status", "value": state, "updated_at": updated_at})
 
 
+def _set_activity_state(state: str) -> None:
+    """Publish one consistent state to polling, live events, and the native HUD."""
+    updated_at = time.time() * 1000
+    _api.update_state(status=state, status_updated_at=updated_at)
+    _platform.tray.get_tray().set_state(state)
+    _api.push_event({"type": "status", "value": state, "updated_at": updated_at})
+
+
 def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
     settings = _cloud_settings()
     token = settings["token"]
