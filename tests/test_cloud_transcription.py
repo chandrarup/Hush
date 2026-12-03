@@ -154,6 +154,40 @@ def test_cloud_mode_requires_team_token(monkeypatch):
         api_server._validate_cloud_configuration()
 
 
+def test_browser_session_reopens_dashboard_with_cookie_and_expires(monkeypatch):
+    monkeypatch.setenv("HUSH_SERVER_MODE", "cloud")
+    monkeypatch.setenv("HUSH_TEAM_TOKEN", "test-team-token")
+    monkeypatch.setattr(api_server, "_history_enabled", False)
+    monkeypatch.setattr(api_server.time, "time", lambda: 1_000_000)
+    origin = {"Origin": "https://test"}
+    credentials = {"Authorization": "Bearer test-team-token"}
+
+    with TestClient(api_server.app, base_url="https://test") as client:
+        assert client.get("/history").status_code == 401
+        assert client.post("/browser-session", headers=origin).status_code == 401
+        assert client.post("/browser-session", headers=credentials).status_code == 403
+        response = client.post("/browser-session", headers={**origin, **credentials})
+        assert response.status_code == 200
+        cookie = response.headers["set-cookie"]
+        for attribute in ("__Host-hush-session=", "HttpOnly", "Secure", "SameSite=strict", "Max-Age=86400"):
+            assert attribute in cookie
+        assert "test-team-token" not in cookie
+        history = client.get("/history")
+        assert history.status_code == 200
+        assert history.headers["cache-control"] == "no-store"
+        assert client.post("/settings", json={}).status_code == 403
+        assert client.delete("/browser-session", headers=origin).status_code == 200
+        assert client.get("/history").status_code == 401
+
+        assert client.post("/browser-session", headers={**origin, **credentials}).status_code == 200
+        monkeypatch.setenv("HUSH_TEAM_TOKEN", "rotated-token")
+        assert client.get("/history").status_code == 401
+        monkeypatch.setenv("HUSH_TEAM_TOKEN", "test-team-token")
+        monkeypatch.setattr(api_server.time, "time", lambda: 1_086_400)
+        assert client.get("/history").status_code == 401
+        assert client.get("/history", headers=credentials).status_code == 200
+
+
 def test_local_dashboard_mode_does_not_initialize_or_return_history(monkeypatch):
     monkeypatch.setattr(api_server, "_history_enabled", False)
     monkeypatch.setattr(

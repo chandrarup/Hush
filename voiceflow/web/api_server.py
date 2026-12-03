@@ -24,6 +24,7 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -37,7 +38,7 @@ import numpy as np
 
 try:
     from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
-    from fastapi.responses import StreamingResponse, JSONResponse, FileResponse
+    from fastapi.responses import StreamingResponse, JSONResponse, FileResponse, RedirectResponse, Response
     from fastapi.staticfiles import StaticFiles
     from starlette.routing import Match
     import uvicorn
@@ -63,9 +64,15 @@ from ..config.paths import CONFIG_PATH
 from ..config.defaults import DEFAULT_CONFIG
 from ..cloud.managed_state import (
     ManagedStateError,
+    account_owner,
     get_managed_state,
     initialize_managed_state,
     managed_state_enabled,
+)
+from ..cloud.password_identity import (
+    PasswordIdentity,
+    PasswordSignInRejected,
+    PasswordSignInUnavailable,
 )
 from ..platform.factory import get_platform_services
 
@@ -97,17 +104,20 @@ _state: dict[str, Any] = {
 
 def update_state(**kwargs):
     """Thread-safe state update called from main.py."""
+    if account_owner.get():
+        return
     if "status" in kwargs:
         kwargs.setdefault("status_updated_at", time.time() * 1000)
     _state.update(kwargs)
 
 
 # ── SSE subscriber list ────────────────────────────────────────────── #
-_subscribers: list[asyncio.Queue] = []
+_subscribers: list[tuple[str, asyncio.Queue]] = []
 _sub_lock = threading.Lock()
 _event_loop: asyncio.AbstractEventLoop | None = None
 _hotkey_updater: Callable[[str], bool] | None = None
 _runtime_config_updater: Callable[[dict[str, Any]], None] | None = None
+_desktop_account_client = None
 _onboarding_reconnect_event = threading.Event()
 
 _VALID_CLEANUP_LEVELS = {"none", "light", "medium", "high"}
@@ -120,12 +130,12 @@ _web_transcriber_init_lock = threading.Lock()
 _web_transcribe_lock = threading.Lock()
 _cloud_work_slots = threading.BoundedSemaphore(2)
 _web_status_lock = threading.Lock()
-_web_active_transcriptions = 0
+_web_active_transcriptions: dict[str, int] = {}
 _history_enabled = True
 _managed_startup_error: str | None = None
 _active_cloud_sessions: dict[str, dict[str, Any]] = {}
 _cloud_sessions_lock = threading.Lock()
-_CLOUD_PARTIAL_INTERVAL_SECONDS = 1.5
+_CLOUD_PARTIAL_INTERVAL_SECONDS = 0.75
 _CLOUD_MIN_PARTIAL_SECONDS = 0.75
 _CLOUD_MAX_AUDIO_BYTES = _WEB_AUDIO_SAMPLE_RATE * _WEB_AUDIO_MAX_SECONDS * 4
 _CLOUD_MAX_CHUNK_BYTES = 256 * 1024
@@ -200,8 +210,20 @@ def _transcribe_web_audio(audio: np.ndarray) -> str:
     from ..core.vad import trim_silence
 
     trimmed = trim_silence(audio, sample_rate=_WEB_AUDIO_SAMPLE_RATE)
+    vocabulary = get_managed_state().get_settings().get("vocabulary", []) if account_owner.get() else []
     with _web_transcribe_lock:
-        return _get_web_transcriber().transcribe(trimmed).strip()
+        transcriber = _get_web_transcriber()
+        return (transcriber.transcribe(trimmed, vocab=vocabulary) if vocabulary else transcriber.transcribe(trimmed)).strip()
+
+
+def _live_recording_wav(audio: np.ndarray) -> bytes:
+    output = io.BytesIO()
+    with wave.open(output, "wb") as recording:
+        recording.setnchannels(1)
+        recording.setsampwidth(2)
+        recording.setframerate(_WEB_AUDIO_SAMPLE_RATE)
+        recording.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+    return output.getvalue()
 
 
 def _allowed_web_hosts() -> set[str]:
@@ -237,7 +259,7 @@ def _validate_cloud_configuration() -> None:
 
 def _token_matches(provided: str | None) -> bool:
     expected = _team_token()
-    return bool(expected and provided and hmac.compare_digest(provided, expected))
+    return bool(expected and provided and hmac.compare_digest(provided.encode(), expected.encode()))
 
 
 def _request_token(request: Any) -> str | None:
@@ -249,12 +271,75 @@ def _request_token(request: Any) -> str | None:
 
 def _request_token_is_valid(request: Any) -> bool:
     """Require the configured token when present; loopback development stays token-free."""
-    return not _team_token() or _token_matches(_request_token(request))
+    token = _team_token()
+    if not token:
+        return not _cloud_mode_enabled()
+    if _request_token(request) is not None:
+        return _token_matches(_request_token(request))
+    return _cloud_mode_enabled() and _browser_session_is_valid(
+        request.cookies.get(_BROWSER_SESSION_COOKIE, ""), token
+    )
+
+
+_BROWSER_SESSION_COOKIE = "__Host-hush-session"
+_BROWSER_SESSION_SECONDS = 24 * 60 * 60
+
+
+def _sign_browser_session(payload: str, token: str) -> str:
+    return hmac.new(token.encode(), f"hush-browser-session:{payload}".encode(), "sha256").hexdigest()
+
+
+def _create_browser_session(token: str) -> str:
+    expires = int(time.time()) + _BROWSER_SESSION_SECONDS
+    payload = f"{expires}.{uuid.uuid4().hex}"
+    return f"{payload}.{_sign_browser_session(payload, token)}"
+
+
+def _browser_session_is_valid(value: str, token: str) -> bool:
+    payload, _, signature = value.rpartition(".")
+    expires, _, _nonce = payload.partition(".")
+    if not expires.isascii() or not expires.isdecimal() or len(expires) > 12:
+        return False
+    if int(expires) <= time.time() or not signature.isascii():
+        return False
+    return hmac.compare_digest(signature, _sign_browser_session(payload, token))
 
 
 def _is_public_http_path(path: str) -> bool:
     """Keep only the dashboard shell, static assets, and health probe public."""
-    return path in {"/", "/health", "/ready"} or path.startswith("/ui/")
+    return path in {
+        "/", "/health", "/ready", "/browser-session", "/account", "/account/session",
+        "/account/desktop/authorize", "/account/desktop/exchange", "/account/desktop/session",
+    } or path.startswith("/ui/")
+
+
+def _account_preview_enabled() -> bool:
+    return _account_mode() or (_cloud_mode_enabled() and os.getenv("HUSH_ACCOUNT_PREVIEW") == "1")
+
+
+def _account_mode() -> bool:
+    return _cloud_mode_enabled() and os.getenv("HUSH_ACCOUNT_MODE") == "1"
+
+
+_ACCOUNT_COOKIE = "__Host-hush-account"
+
+
+async def _resolve_account(token: str, *, kind: str = "browser") -> tuple[str, int] | None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    try:
+        return await asyncio.to_thread(
+            get_managed_state().account_sessions().resolve_with_expiry, token, kind=kind,
+        )
+    except (ManagedStateError, SQLAlchemyError):
+        return None
+
+
+async def _account_credentials(websocket_or_request):
+    token = _request_token(websocket_or_request)
+    if token:
+        return await _resolve_account(token, kind="desktop")
+    return await _resolve_account(websocket_or_request.cookies.get(_ACCOUNT_COOKIE, ""))
 
 
 def _request_origin_is_trusted(request: Any) -> bool:
@@ -276,24 +361,46 @@ def _request_origin_is_trusted(request: Any) -> bool:
 
 def _change_web_transcription_count(delta: int) -> None:
     """Keep shared status accurate while browser transcriptions overlap."""
-    global _web_active_transcriptions
+    owner = account_owner.get()
     with _web_status_lock:
-        _web_active_transcriptions = max(0, _web_active_transcriptions + delta)
-        status = "processing" if _web_active_transcriptions else "idle"
+        count = max(0, _web_active_transcriptions.get(owner, 0) + delta)
+        if count:
+            _web_active_transcriptions[owner] = count
+        else:
+            _web_active_transcriptions.pop(owner, None)
+        status = "processing" if count else "idle"
     update_state(status=status)
     push_event({"type": "status", "value": status})
 
 
 def _cloud_sessions_snapshot() -> list[dict[str, Any]]:
     with _cloud_sessions_lock:
-        return [dict(session) for session in _active_cloud_sessions.values()]
+        return [
+            {k: v for k, v in session.items() if k != "_owner"}
+            for session in _active_cloud_sessions.values() if session["_owner"] == account_owner.get()
+        ]
+
+
+def _cloud_activity_status() -> str:
+    sessions = [s for s in _cloud_sessions_snapshot() if s.get("status") in {"recording", "processing"}]
+    with _web_status_lock:
+        uploads_running = bool(_web_active_transcriptions.get(account_owner.get()))
+    if any(s["status"] == "recording" for s in sessions):
+        return "recording"
+    return "processing" if sessions or uploads_running else "idle"
 
 
 def _set_cloud_session(session_id: str, **values: Any) -> None:
     with _cloud_sessions_lock:
-        session = _active_cloud_sessions.setdefault(session_id, {"session_id": session_id})
+        session = _active_cloud_sessions.setdefault(session_id, {
+            "session_id": session_id, "_owner": account_owner.get(),
+        })
         session.update(values)
-        event = dict(session)
+        # Audio arrives in small blocks; transcript/status changes carry the UI
+        # updates, avoiding one SSE event and auth lookup for every audio block.
+        if set(values) == {"seconds"}:
+            return
+        event = {k: v for k, v in session.items() if k != "_owner"}
     push_event({"type": "live_session", "session": event})
 
 
@@ -356,6 +463,11 @@ def register_runtime_config_updater(updater: Callable[[dict[str, Any]], None]) -
     _runtime_config_updater = updater
 
 
+def register_desktop_account(client) -> None:
+    global _desktop_account_client
+    _desktop_account_client = client
+
+
 def begin_onboarding_reconnect_window() -> None:
     """Clear the reconnect signal before Hush resumes an unfinished setup."""
     _onboarding_reconnect_event.clear()
@@ -372,14 +484,17 @@ def push_event(event: dict):
     Thread-safe — called from the pipeline thread.
     """
     global _event_loop
+    owner = account_owner.get()
     if event.get("type") == "status" and "updated_at" not in event:
-        event = {**event, "updated_at": _state.get("status_updated_at", 0)}
+        event = {**event, "updated_at": time.time() * 1000 if owner else _state.get("status_updated_at", 0)}
     if _event_loop is None or _event_loop.is_closed():
         return
 
     def _do_push():
         with _sub_lock:
-            for q in list(_subscribers):
+            for subscriber_owner, q in _subscribers:
+                if subscriber_owner != owner:
+                    continue
                 try:
                     q.put_nowait(event)
                 except asyncio.QueueFull:
@@ -407,12 +522,70 @@ if _FASTAPI_OK:
         request_host = urlsplit(f"//{request.headers.get('host', '')}").hostname
         if not request_host or request_host.lower() not in _allowed_web_hosts():
             return JSONResponse({"error": "Untrusted host."}, status_code=403)
-        if not _is_public_http_path(request.url.path) and not _request_token_is_valid(request):
-            return JSONResponse({"error": "Invalid or missing team token."}, status_code=401)
+        owner = ""
+        public = _is_public_http_path(request.url.path)
+        if not public:
+            if _account_mode():
+                credentials = await _account_credentials(request)
+                if not credentials:
+                    return JSONResponse(
+                        {"error": "Sign in to Hush.", "account_mode": True},
+                        status_code=401, headers={"Cache-Control": "no-store"},
+                    )
+                owner = credentials[0]
+                request.state.account_expires_at = credentials[1]
+            elif not _request_token_is_valid(request):
+                return JSONResponse({"error": "Invalid or missing team token."}, status_code=401)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            if not _request_origin_is_trusted(request):
+            native = _account_mode() and request.url.path in {
+                "/account/desktop/exchange", "/account/desktop/session",
+            }
+            if not native and not _request_origin_is_trusted(request):
                 return JSONResponse({"error": "Cross-origin request rejected."}, status_code=403)
-        return await call_next(request)
+        scope = account_owner.set(owner)
+        try:
+            response = await call_next(request)
+        finally:
+            account_owner.reset(scope)
+        if _cloud_mode_enabled() and not public:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.middleware("http")
+    async def _log_http_request(request: Request, call_next):
+        """Write one safe, structured result for each HTTP request."""
+        started = time.monotonic()
+        request_id = uuid.uuid4().hex
+        status_code = 500
+        error_class = None
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["X-Request-ID"] = request_id
+            return response
+        except Exception as exc:
+            error_class = type(exc).__name__
+            raise
+        finally:
+            route = next(
+                (candidate.path for candidate in app.routes
+                 if candidate.matches(request.scope)[0] == Match.FULL),
+                "<unmatched>",
+            )
+            record = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "severity": "ERROR" if status_code >= 500 else "INFO",
+                "event": "http_request",
+                "method": request.method,
+                "route": route,
+                "status_code": status_code,
+                "duration_ms": round((time.monotonic() - started) * 1000, 2),
+                "request_id": request_id,
+                "release_sha": os.getenv("HUSH_RELEASE_SHA", "unknown"),
+            }
+            if error_class:
+                record["error_class"] = error_class
+            print(json.dumps(record, separators=(",", ":")), flush=True)
 
     @app.middleware("http")
     async def _log_http_request(request: Request, call_next):
@@ -454,19 +627,26 @@ if _FASTAPI_OK:
     async def _startup():
         global _event_loop, _managed_startup_error
         _managed_startup_error = None
+        if _account_preview_enabled():
+            if not managed_state_enabled():
+                raise RuntimeError("Hush accounts require managed PostgreSQL.")
+            PasswordIdentity(os.getenv("HUSH_IDENTITY_API_KEY", ""))
         if managed_state_enabled():
             try:
                 managed = await asyncio.to_thread(initialize_managed_state)
-                saved_settings = await asyncio.to_thread(managed.get_settings)
-                for key in ("cleanup_level", "hotkey", "asr_engine", "ollama_model"):
-                    if key in saved_settings:
-                        _state[key] = saved_settings[key]
+                if not _account_mode():
+                    saved_settings = await asyncio.to_thread(managed.get_settings)
+                    for key in ("cleanup_level", "hotkey", "asr_engine", "ollama_model"):
+                        if key in saved_settings:
+                            _state[key] = saved_settings[key]
             except Exception as exc:
                 _managed_startup_error = str(exc)
                 raise RuntimeError(
                     "Hush could not initialize its managed state dependencies."
                 ) from exc
         _validate_cloud_configuration()
+        if _account_mode():
+            await asyncio.to_thread(get_managed_state().verify_account_isolation)
         if os.getenv("HUSH_WARM_MODEL") == "1":
             await asyncio.to_thread(_get_web_transcriber)
         _event_loop = asyncio.get_running_loop()
@@ -482,7 +662,9 @@ if _FASTAPI_OK:
     # ── Dashboard HTML ──────────────────────────────────────────── #
 
     @app.get("/")
-    async def index():
+    async def index(request: Request):
+        if _account_mode() and not await _account_credentials(request):
+            return RedirectResponse("/account", status_code=303, headers={"Cache-Control": "no-store"})
         html_path = _UI_DIR / "index.html"
         if html_path.exists():
             return FileResponse(str(html_path))
@@ -501,6 +683,160 @@ if _FASTAPI_OK:
         return JSONResponse({"error": "Not found"}, status_code=404)
 
     # ── REST endpoints ──────────────────────────────────────────── #
+
+    @app.get("/account")
+    async def account_page():
+        if not _account_preview_enabled():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+        return FileResponse(_UI_DIR / "account.html", headers={
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": (
+                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+                "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
+            ),
+        })
+
+    @app.api_route("/account/session", methods=["GET", "POST", "DELETE"])
+    async def account_session(request: Request):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        from ..cloud.account_sessions import SESSION_SECONDS
+
+        if not _account_preview_enabled():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+        headers = {"Cache-Control": "no-store"}
+        if request.method != "GET" and urlsplit(request.headers.get("origin", "")).scheme != "https":
+            return JSONResponse({"error": "HTTPS is required."}, status_code=403, headers=headers)
+        cookie = _ACCOUNT_COOKIE
+        token = request.cookies.get(cookie, "")
+        try:
+            sessions = get_managed_state().account_sessions()
+            if request.method == "GET":
+                connected = await asyncio.to_thread(sessions.resolve, token) is not None
+                return JSONResponse({"connected": connected, **({"dashboard": True} if _account_mode() else {})}, headers=headers)
+            if request.method == "DELETE":
+                await asyncio.to_thread(sessions.revoke, token)
+                response = JSONResponse({"connected": False}, headers=headers)
+                response.delete_cookie(cookie, secure=True, httponly=True, samesite="strict")
+                return response
+            if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/json":
+                return JSONResponse({"error": "Expected JSON."}, status_code=415, headers=headers)
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 32_768:
+                    return JSONResponse({"error": "Request is too large."}, status_code=413, headers=headers)
+                body.extend(chunk)
+            try:
+                credentials = json.loads(body)
+            except ValueError:
+                credentials = None
+            if not isinstance(credentials, dict) or not all(
+                isinstance(credentials.get(key), str) for key in ("email", "password")
+            ):
+                return JSONResponse({"error": "Enter an email and password."}, status_code=400, headers=headers)
+            email, password = credentials["email"], credentials["password"]
+            if not await asyncio.to_thread(sessions.allow_login_attempt, email):
+                return JSONResponse({"error": "Try signing in again later."}, status_code=429, headers=headers)
+            identity = PasswordIdentity(os.environ["HUSH_IDENTITY_API_KEY"])
+            invited = await asyncio.to_thread(sessions.invited_ids)
+            user_id = await asyncio.to_thread(identity.authenticate, email, password, invited_user_ids=invited)
+            new_token = await asyncio.to_thread(sessions.issue, user_id, replace_token=token)
+            if new_token is None:
+                raise PasswordSignInRejected
+            response = JSONResponse({"connected": True, **({"dashboard": True} if _account_mode() else {})}, headers=headers)
+            response.set_cookie(cookie, new_token, max_age=SESSION_SECONDS, secure=True, httponly=True, samesite="strict")
+            return response
+        except PasswordSignInRejected:
+            return JSONResponse({"error": "Sign-in was rejected."}, status_code=401, headers=headers)
+        except (ManagedStateError, PasswordSignInUnavailable, SQLAlchemyError):
+            return JSONResponse({"error": "Sign-in is temporarily unavailable."}, status_code=503, headers=headers)
+
+    @app.post("/browser-session")
+    async def start_browser_session(request: Request):
+        if not _cloud_mode_enabled() or _account_mode():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+        if urlsplit(request.headers.get("origin", "")).scheme != "https":
+            return JSONResponse({"error": "HTTPS is required."}, status_code=403)
+        token = _team_token()
+        provided = _request_token(request)
+        if not token or not provided or not hmac.compare_digest(provided.encode(), token.encode()):
+            return JSONResponse({"error": "Invalid or missing team token."}, status_code=401)
+        response = JSONResponse({"connected": True}, headers={"Cache-Control": "no-store"})
+        response.set_cookie(
+            _BROWSER_SESSION_COOKIE,
+            _create_browser_session(token),
+            max_age=_BROWSER_SESSION_SECONDS,
+            secure=True,
+            httponly=True,
+            samesite="strict",
+        )
+        return response
+
+    @app.post("/account/desktop/{action}")
+    async def desktop_account_exchange(action: str, request: Request):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        headers = {"Cache-Control": "no-store"}
+        if not _account_mode() or action not in {"authorize", "exchange"}:
+            return JSONResponse({"error": "Not found."}, status_code=404, headers=headers)
+        if action == "authorize" and urlsplit(request.headers.get("origin", "")).scheme != "https":
+            return JSONResponse({"error": "HTTPS is required."}, status_code=403, headers=headers)
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 512:
+                return JSONResponse({"error": "Request is too large."}, status_code=413, headers=headers)
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
+            return JSONResponse({"error": "Invalid sign-in request."}, status_code=400, headers=headers)
+        try:
+            sessions = get_managed_state().account_sessions()
+            if action == "authorize":
+                browser_token = request.cookies.get(_ACCOUNT_COOKIE, "")
+                code = await asyncio.to_thread(sessions.authorize_desktop, browser_token, data.get("challenge", ""))
+                if code:
+                    return JSONResponse({"code": code}, headers=headers)
+            else:
+                result = await asyncio.to_thread(
+                    sessions.exchange_desktop, data.get("code", ""), data.get("verifier", ""),
+                )
+                if result:
+                    return JSONResponse({"token": result[0], "expires_at": result[1]}, headers=headers)
+        except (ManagedStateError, SQLAlchemyError):
+            return JSONResponse({"error": "Sign-in is temporarily unavailable."}, status_code=503, headers=headers)
+        return JSONResponse({"error": "Desktop sign-in was rejected."}, status_code=401, headers=headers)
+
+    @app.api_route("/account/desktop/session", methods=["GET", "DELETE"])
+    async def desktop_account_session(request: Request):
+        from sqlalchemy.exc import SQLAlchemyError
+
+        headers = {"Cache-Control": "no-store"}
+        if not _account_mode():
+            return JSONResponse({"error": "Not found."}, status_code=404, headers=headers)
+        token = _request_token(request) or ""
+        if request.method == "DELETE":
+            try:
+                sessions = get_managed_state().account_sessions()
+                await asyncio.to_thread(sessions.revoke, token, kind="desktop")
+            except (ManagedStateError, SQLAlchemyError):
+                return JSONResponse({"error": "Sign-out is temporarily unavailable."}, status_code=503, headers=headers)
+            return JSONResponse({"connected": False}, headers=headers)
+        resolved = await _resolve_account(token, kind="desktop")
+        if not resolved:
+            return JSONResponse({"error": "Sign in to Hush."}, status_code=401, headers=headers)
+        return JSONResponse({"connected": True, "expires_at": resolved[1]}, headers=headers)
+
+    @app.delete("/browser-session")
+    async def end_browser_session():
+        if not _cloud_mode_enabled():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+        response = JSONResponse({"connected": False}, headers={"Cache-Control": "no-store"})
+        response.delete_cookie(_BROWSER_SESSION_COOKIE, secure=True, httponly=True, samesite="strict")
+        return response
 
     @app.get("/health")
     async def get_health():
@@ -549,14 +885,43 @@ if _FASTAPI_OK:
         return _history.get_stats()
 
     @app.get("/status")
-    async def get_status():
+    async def get_status(request: Request):
         saved = {}
         if managed_state_enabled():
             try:
                 saved = await asyncio.to_thread(lambda: get_managed_state().get_settings())
             except ManagedStateError:
                 pass
-        return {**_state, **saved, "live_sessions": _cloud_sessions_snapshot()}
+        sessions = _cloud_sessions_snapshot()
+        if account_owner.get():
+            status = _cloud_activity_status()
+            defaults = {
+                "cleanup_level": "light", "hotkey": "ctrl_l", "asr_engine": "whisper",
+                "ollama_model": "llama3.2:3b", "web_model": pathlib.Path(_configured_whisper_model()).name,
+            }
+            return {
+                **defaults, **saved, "account_mode": True, "status": status,
+                "live_sessions": sessions, "account_expires_at": request.state.account_expires_at,
+            }
+        state = {**_state, **saved, "live_sessions": sessions}
+        if _desktop_account_client is not None and not _cloud_mode_enabled():
+            state["desktop_account"] = _desktop_account_client.status()
+        return state
+
+    @app.post("/desktop-account/{action}")
+    async def local_desktop_account(action: str):
+        if _cloud_mode_enabled() or _desktop_account_client is None:
+            return JSONResponse({"error": "Desktop sign-in is unavailable."}, status_code=404)
+        try:
+            if action == "connect":
+                _desktop_account_client.connect()
+            elif action == "disconnect":
+                await asyncio.to_thread(_desktop_account_client.disconnect)
+            else:
+                return JSONResponse({"error": "Not found."}, status_code=404)
+        except RuntimeError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=503)
+        return _desktop_account_client.status()
 
     @app.post("/transcribe")
     async def post_transcribe(request: Request):
@@ -611,6 +976,10 @@ if _FASTAPI_OK:
         _change_web_transcription_count(1)
         try:
             text = await asyncio.to_thread(_transcribe_web_audio, audio)
+            if account_owner.get() and not await _account_credentials(request):
+                if upload:
+                    await asyncio.to_thread(get_managed_state().remove_recording, uuid.UUID(upload["id"]))
+                return JSONResponse({"error": "Sign in again to continue."}, status_code=401)
             history_id = None
             if text:
                 history_id = _history.save_entry(
@@ -633,10 +1002,13 @@ if _FASTAPI_OK:
                 upload["status"] = "completed"
             response: dict[str, Any] = {"text": text, "history_id": history_id}
             if upload is not None:
-                response["upload"] = upload
+                response["upload"] = (
+                    {key: upload[key] for key in ("id", "original_filename", "size_bytes", "status")}
+                    if account_owner.get() else upload
+                )
             return response
         except RuntimeError as exc:
-            print(f"[api] Web transcriber unavailable: {exc}")
+            print(f"[api] Web transcriber unavailable: {type(exc).__name__}")
             if upload is not None:
                 await asyncio.to_thread(
                     get_managed_state().fail_upload,
@@ -648,7 +1020,7 @@ if _FASTAPI_OK:
                 status_code=503,
             )
         except Exception as exc:
-            print(f"[api] Browser transcription failed: {exc}")
+            print(f"[api] Browser transcription failed: {type(exc).__name__}")
             if upload is not None:
                 try:
                     await asyncio.to_thread(
@@ -664,7 +1036,12 @@ if _FASTAPI_OK:
 
     @app.post("/settings")
     async def post_settings(request: Request):
-        data = await request.json()
+        try:
+            data = await request.json()
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return JSONResponse({"error": "A settings object is required."}, status_code=400)
         allowed = {"cleanup_level", "hotkey", "asr_engine", "ollama_model"}
         if "cleanup_level" in data and data["cleanup_level"] not in _VALID_CLEANUP_LEVELS:
             return JSONResponse({"error": "Invalid cleanup level."}, status_code=400)
@@ -679,6 +1056,18 @@ if _FASTAPI_OK:
                 return JSONResponse({"error": "A valid hotkey is required."}, status_code=400)
             if _hotkey_updater is not None and not _hotkey_updater(data["hotkey"]):
                 return JSONResponse({"error": "Could not apply the selected hotkey."}, status_code=400)
+        if account_owner.get():
+            settings = {key: data[key] for key in allowed - {"hotkey"} if key in data}
+            if "vocabulary" in data:
+                words = data["vocabulary"]
+                if not isinstance(words, list) or len(words) > 100 or not all(
+                    isinstance(word, str) and 0 < len(word.strip()) <= 80 for word in words
+                ):
+                    return JSONResponse({"error": "Provide up to 100 vocabulary terms of 80 characters each."}, status_code=400)
+                settings["vocabulary"] = list(dict.fromkeys(word.strip() for word in words))
+            managed = get_managed_state()
+            await asyncio.to_thread(managed.set_settings, settings)
+            return {"ok": True, "state": await asyncio.to_thread(managed.get_settings), "restart_required": []}
         for k, v in data.items():
             if k in allowed:
                 _state[k] = v
@@ -785,29 +1174,69 @@ if _FASTAPI_OK:
     async def clear_history():
         if not _history_enabled:
             return JSONResponse({"error": "History is stored in Hush Cloud."}, status_code=409)
-        _history.clear_all()
+        if account_owner.get():
+            await asyncio.to_thread(get_managed_state().remove_all_transcript_recordings)
+        await asyncio.to_thread(_history.clear_all)
         return {"ok": True}
 
     @app.delete("/history/{entry_id}")
     async def delete_entry(entry_id: int):
         if not _history_enabled:
             return JSONResponse({"error": "History is stored in Hush Cloud."}, status_code=409)
-        _history.delete_entry(entry_id)
+        if account_owner.get():
+            if not await asyncio.to_thread(_history.get_entry, entry_id):
+                return JSONResponse({"error": "Transcript not found."}, status_code=404)
+            await asyncio.to_thread(get_managed_state().remove_transcript_recordings, entry_id)
+        await asyncio.to_thread(_history.delete_entry, entry_id)
+        return {"ok": True}
+
+    @app.get("/recordings")
+    async def recordings():
+        if not account_owner.get():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+        return await asyncio.to_thread(get_managed_state().list_recordings)
+
+    @app.get("/recordings/{recording_id}")
+    async def download_recording(recording_id: uuid.UUID, request: Request):
+        if not account_owner.get():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+        contents = await asyncio.to_thread(get_managed_state().read_recording, recording_id)
+        if not await _account_credentials(request):
+            return JSONResponse({"error": "Sign in to Hush."}, status_code=401)
+        if contents is None:
+            return JSONResponse({"error": "Recording not found."}, status_code=404)
+        return Response(contents, media_type="audio/wav", headers={
+            "Content-Disposition": 'attachment; filename="hush-recording.wav"',
+            "X-Content-Type-Options": "nosniff",
+        })
+
+    @app.delete("/recordings/{recording_id}")
+    async def delete_recording(recording_id: uuid.UUID):
+        if not account_owner.get() or not await asyncio.to_thread(
+            get_managed_state().remove_recording, recording_id,
+        ):
+            return JSONResponse({"error": "Recording not found."}, status_code=404)
         return {"ok": True}
 
     # ── Live cloud transcription ─────────────────────────────────── #
 
     @app.websocket("/ws/transcribe")
     async def websocket_transcribe(websocket: WebSocket):
+        from sqlalchemy.exc import SQLAlchemyError
+
         if not _history_enabled:
             await websocket.close(code=1008, reason="Cloud transcription is disabled locally.")
             return
-        configured_token = _team_token()
-        provided_token = _request_token(websocket)
-        if not configured_token:
-            await websocket.close(code=1011, reason="Cloud token is not configured.")
-            return
-        if not _token_matches(provided_token):
+        provided_token = _request_token(websocket) or ""
+        owner = ""
+        if _account_mode():
+            host = urlsplit(f"//{websocket.headers.get('host', '')}").hostname
+            identity = await _resolve_account(provided_token, kind="desktop") if host in _allowed_web_hosts() else None
+            if not identity or identity[1] - time.time() < 150:
+                await websocket.close(code=1008, reason="Sign in again before recording.")
+                return
+            owner = identity[0]
+        elif not _token_matches(provided_token):
             await websocket.close(code=1008, reason="Invalid or missing team token.")
             return
 
@@ -824,12 +1253,62 @@ if _FASTAPI_OK:
         total_bytes = 0
         last_partial_at = 0.0
         last_partial_text = ""
+        partial_task: asyncio.Task | None = None
+        ready_snapshot: asyncio.Task | None = None
         session_registered = False
+        final_sent = False
+        from ..core.live_preview import TranscriptPreview
+
+        preview_state = TranscriptPreview() if os.getenv("HUSH_SEGMENT_PREVIEW") == "1" else None
+        early_transcript = os.getenv("HUSH_EARLY_TRANSCRIPT") == "1"
+        latency_metrics = os.getenv("HUSH_LATENCY_METRICS") == "1"
+        timings = {}
+        owner_scope = account_owner.set(owner)
+        next_check = time.monotonic() + 2
+
+        async def verify_session():
+            if owner and not await _resolve_account(provided_token, kind="desktop"):
+                raise WebAudioError("Sign in again to continue.")
+
+        async def share_preview(event):
+            if owner:
+                try:
+                    snapshot = {"activity": _cloud_activity_status(), "updated_at": time.time() * 1000, **event}
+                    await asyncio.to_thread(get_managed_state().publish_live_snapshot, session_id, snapshot)
+                except Exception:
+                    # Dictation remains usable if the optional preview relay is unavailable.
+                    print("[api] Could not share the live preview across replicas.")
+
+        async def emit_partial(text, end_sample):
+            nonlocal last_partial_text
+            await verify_session()
+            if text and text != last_partial_text:
+                last_partial_text = text
+                metadata = preview_state.update(text, end_sample) if preview_state else {}
+                _set_cloud_session(session_id, partial=text, **metadata)
+                event = {
+                    "type": "partial_transcript", "session_id": session_id,
+                    "client_id": client_id, "text": text, **metadata,
+                }
+                await websocket.send_json(event)
+                push_event(event)
+                await share_preview({**event, "session": {
+                    "session_id": session_id, "client_id": client_id,
+                    "status": "recording", "seconds": round(end_sample / _WEB_AUDIO_SAMPLE_RATE, 1), "partial": text,
+                    **metadata,
+                }})
+
+        async def transcribe_partial(audio):
+            text = await asyncio.to_thread(_transcribe_web_audio, audio)
+            await emit_partial(text, audio.size)
+            return text, audio.size
 
         try:
             try:
-                start_message = json.loads(await websocket.receive_text())
-            except (json.JSONDecodeError, TypeError, ValueError):
+                start_message = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=10))
+            except (TypeError, ValueError, asyncio.TimeoutError):
+                start_message = None
+            if not isinstance(start_message, dict):
                 await websocket.send_json({
                     "type": "error",
                     "message": "The cloud session start message is invalid.",
@@ -854,7 +1333,9 @@ if _FASTAPI_OK:
                     "message": "The cloud session settings are invalid.",
                 })
                 return
-
+            if owner:
+                saved = await asyncio.to_thread(get_managed_state().get_settings)
+                cleanup_level = saved.get("cleanup_level", "light")
             session_registered = True
             _set_cloud_session(
                 session_id,
@@ -867,9 +1348,22 @@ if _FASTAPI_OK:
             update_state(status="recording")
             push_event({"type": "status", "value": "recording"})
             await websocket.send_json({"type": "session_started", "session_id": session_id})
+            await share_preview({"type": "live_session", "session": {
+                "session_id": session_id, "client_id": client_id, "status": "recording", "seconds": 0,
+            }})
 
             while True:
-                message = await websocket.receive()
+                if owner and time.monotonic() >= next_check:
+                    await verify_session()
+                    next_check = time.monotonic() + 2
+                if owner:
+                    try:
+                        message = await asyncio.wait_for(websocket.receive(), timeout=2)
+                    except asyncio.TimeoutError:
+                        await verify_session()
+                        continue
+                else:
+                    message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
                     raise WebSocketDisconnect(message.get("code", 1000))
 
@@ -885,32 +1379,22 @@ if _FASTAPI_OK:
                     chunk = np.frombuffer(payload, dtype="<f4").copy()
                     if not np.isfinite(chunk).all():
                         raise WebAudioError("Audio chunks must contain finite samples.")
-                    audio_chunks.append(np.clip(chunk, -1.0, 1.0))
+                    chunk = np.clip(chunk, -1.0, 1.0)
+                    audio_chunks.append(chunk)
                     seconds = total_bytes / 4 / _WEB_AUDIO_SAMPLE_RATE
                     _set_cloud_session(session_id, seconds=round(seconds, 1))
-
                     now = time.monotonic()
+                    if partial_task is not None and partial_task.done():
+                        partial_task.result()  # Surface errors without dropping the audio receiver.
                     should_emit_partial = (
                         seconds >= _CLOUD_MIN_PARTIAL_SECONDS
                         and now - last_partial_at >= _CLOUD_PARTIAL_INTERVAL_SECONDS
+                        and (partial_task is None or partial_task.done())
                     )
                     if should_emit_partial:
                         last_partial_at = now
-                        partial_audio = np.concatenate(audio_chunks)
-                        partial_text = await asyncio.to_thread(
-                            _transcribe_web_audio, partial_audio
-                        )
-                        if partial_text and partial_text != last_partial_text:
-                            last_partial_text = partial_text
-                            _set_cloud_session(session_id, partial=partial_text)
-                            event = {
-                                "type": "partial_transcript",
-                                "session_id": session_id,
-                                "client_id": client_id,
-                                "text": partial_text,
-                            }
-                            await websocket.send_json(event)
-                            push_event(event)
+                        # Only one preview decode per session; keep receiving microphone blocks.
+                        partial_task = asyncio.create_task(transcribe_partial(np.concatenate(audio_chunks)))
                     continue
 
                 text_payload = message.get("text")
@@ -922,47 +1406,117 @@ if _FASTAPI_OK:
                     raise WebAudioError("Cloud control message is invalid JSON.") from exc
                 if control.get("type") != "end_of_audio":
                     raise WebAudioError("Unsupported cloud control message.")
+                final_started = time.monotonic()
                 break
 
-            if not audio_chunks:
+            if not total_bytes:
                 raise WebAudioError("No microphone audio was received.")
 
             update_state(status="processing")
             _set_cloud_session(session_id, status="processing")
             push_event({"type": "status", "value": "processing"})
             audio = np.concatenate(audio_chunks)
-            raw_text = await asyncio.to_thread(_transcribe_web_audio, audio)
+            end_sample = total_bytes // 4
+            asr_started = time.monotonic()
+            partial_result = await partial_task if partial_task is not None else None
+            raw_text = partial_result[0] if partial_result and partial_result[1] == end_sample else await asyncio.to_thread(_transcribe_web_audio, audio)
+            timings["final_asr_ms"] = round((time.monotonic() - asr_started) * 1000, 2)
+            await verify_session()
+            # Show the complete spoken words while cleanup and persistence finish.
+            if raw_text and raw_text != last_partial_text:
+                preview = {"type": "partial_transcript", "session_id": session_id, "client_id": client_id, "text": raw_text}
+                if preview_state:
+                    preview.update(preview_state.update(raw_text, end_sample))
+                await websocket.send_json(preview)
+                push_event(preview)
             clean_text = ""
             history_id = None
+            history_status = None
             if raw_text:
+                cleanup_started = time.monotonic()
                 clean_text = await asyncio.to_thread(
-                    _clean_cloud_transcript,
-                    raw_text,
-                    cleanup_level,
-                    app_name or None,
+                    _clean_cloud_transcript, raw_text, cleanup_level, app_name or None,
                 )
-                history_id = _history.save_entry(
-                    raw=raw_text,
-                    clean=clean_text,
-                    level=cleanup_level,
-                    app=app_name or None,
-                    client_id=client_id,
-                    status="final",
-                )
-                entry = _history.get_entry(history_id)
-                if entry:
-                    push_event({"type": "new_entry", "entry": entry})
+                timings["cleanup_ms"] = round((time.monotonic() - cleanup_started) * 1000, 2)
+                await verify_session()
+                if early_transcript and clean_text:
+                    ready_event = {
+                        "type": "transcript_ready",
+                        "session_id": session_id,
+                        "client_id": client_id,
+                        "text": clean_text,
+                    }
+                    if latency_metrics:
+                        timings["release_to_text_ready_ms"] = round((time.monotonic() - final_started) * 1000, 2)
+                        ready_event["timings"] = dict(timings)
+                    await websocket.send_json(ready_event)
+                    push_event(ready_event)
+                    if owner:
+                        ready_snapshot = asyncio.create_task(share_preview(ready_event))
+                history_started = time.monotonic()
+                try:
+                    history_id = await asyncio.to_thread(
+                        _history.save_entry, raw=raw_text,
+                        clean=clean_text,
+                        level=cleanup_level,
+                        app=app_name or None,
+                        client_id=client_id,
+                        status="final",
+                    )
+                    history_status = "saved"
+                except (ManagedStateError, SQLAlchemyError, OSError, sqlite3.Error):
+                    if not early_transcript:
+                        raise
+                    history_status = "failed"
+                    print("[api] Could not save history for a completed transcript.")
+                await verify_session()
+                timings["history_ms"] = round((time.monotonic() - history_started) * 1000, 2)
+                if not early_transcript:
+                    entry = await asyncio.to_thread(_history.get_entry, history_id)
+                    if entry:
+                        push_event({"type": "new_entry", "entry": entry})
 
+            _set_cloud_session(session_id, status="final", partial=clean_text)
+            activity = _cloud_activity_status()
+            activity_updated_at = time.time() * 1000
+            update_state(status=activity, status_updated_at=activity_updated_at)
+            push_event({"type": "status", "value": activity, "updated_at": activity_updated_at})
             final_event = {
-                "type": "final_transcript",
+                "type": "final_transcript", "activity": activity, "updated_at": activity_updated_at,
                 "session_id": session_id,
                 "raw": raw_text,
                 "text": clean_text,
                 "history_id": history_id,
                 "words": len(clean_text.split()),
             }
+            if preview_state:
+                final_event.update(preview_state.finish())
+            if early_transcript and history_status:
+                final_event["history_status"] = history_status
+            if latency_metrics:
+                timings["audio_samples"] = end_sample
+                timings["release_to_delivery_ms"] = round((time.monotonic() - final_started) * 1000, 2)
+                final_event["timings"] = timings
             await websocket.send_json(final_event)
+            final_sent = True
             push_event(final_event)
+            if ready_snapshot is not None:
+                await ready_snapshot  # Publish the terminal acknowledgment after the ready snapshot.
+            await share_preview(final_event)
+            # Archiving is still completed before releasing the work slot, but no
+            # longer delays the text returned to the Mac or browser.
+            if raw_text and owner and history_id is not None:
+                try:
+                    managed = get_managed_state()
+                    recording = await asyncio.to_thread(
+                        managed.store_upload, _live_recording_wav(audio), "Hush dictation.wav",
+                    )
+                    if await _resolve_account(provided_token, kind="desktop"):
+                        await asyncio.to_thread(managed.complete_upload, recording["id"], history_id)
+                    else:
+                        await asyncio.to_thread(managed.remove_recording, uuid.UUID(recording["id"]))
+                except (ManagedStateError, SQLAlchemyError):
+                    print("[api] Could not store the live recording; transcript delivery succeeded.")
         except WebSocketDisconnect:
             print(f"[api] Cloud client disconnected: session={session_id}")
         except WebAudioError as exc:
@@ -973,7 +1527,7 @@ if _FASTAPI_OK:
                 "message": str(exc),
             })
         except Exception as exc:
-            print(f"[api] Cloud transcription failed for session {session_id}: {exc}")
+            print(f"[api] Cloud transcription failed for session {session_id}: {type(exc).__name__}")
             try:
                 await websocket.send_json({
                     "type": "error",
@@ -987,40 +1541,73 @@ if _FASTAPI_OK:
                 "message": "Cloud transcription failed.",
             })
         finally:
-            _cloud_work_slots.release()
-            if session_registered:
-                _remove_cloud_session(session_id)
-                remaining = _cloud_sessions_snapshot()
-                status = "recording" if remaining else "idle"
-                update_state(status=status)
-                push_event({
-                    "type": "live_session",
-                    "session": {"session_id": session_id, "status": "closed"},
-                })
-                push_event({"type": "status", "value": status})
+            try:
+                if ready_snapshot is not None:
+                    await ready_snapshot
+                if partial_task is not None:
+                    try:
+                        await partial_task
+                    except Exception:
+                        pass
+                if session_registered and not final_sent:
+                    _set_cloud_session(session_id, status="closed")
+                    await share_preview({"type": "session_error", "session_id": session_id,
+                                         "message": "The recording ended before a final transcript was ready. Try recording again."})
+            finally:
+                try:
+                    _cloud_work_slots.release()
+
+                    if session_registered:
+                        _remove_cloud_session(session_id)
+                        status = _cloud_activity_status()
+                        update_state(status=status)
+                        push_event({
+                            "type": "live_session",
+                            "session": {"session_id": session_id, "status": "closed"},
+                        })
+                        push_event({"type": "status", "value": status})
+                finally:
+                    account_owner.reset(owner_scope)
 
     # ── SSE live events ─────────────────────────────────────────── #
 
     @app.get("/events")
     async def sse_events(request: Request):
         q: asyncio.Queue = asyncio.Queue(maxsize=50)
+        subscriber = (account_owner.get(), q)
         with _sub_lock:
-            _subscribers.append(q)
+            _subscribers.append(subscriber)
 
         async def generate():
+            seen = {}
+            next_snapshot_at = 0.0
             try:
                 while True:
-                    if await request.is_disconnected():
+                    if await request.is_disconnected() or (subscriber[0] and not await _account_credentials(request)):
                         break
+                    if subscriber[0] and time.monotonic() >= next_snapshot_at:
+                        next_snapshot_at = time.monotonic() + 0.35
+                        try:
+                            snapshots = await asyncio.to_thread(get_managed_state().live_snapshots)
+                            if not await _account_credentials(request):
+                                break
+                            for snapshot in snapshots:
+                                if seen.get(snapshot["session_id"]) != snapshot["revision"]:
+                                    yield f"data: {json.dumps(snapshot['event'])}\n\n"
+                            seen = {item["session_id"]: item["revision"] for item in snapshots}
+                        except ManagedStateError:
+                            pass
                     try:
-                        event = await asyncio.wait_for(q.get(), timeout=25)
+                        event = await asyncio.wait_for(q.get(), timeout=0.35 if subscriber[0] else 25)
+                        if subscriber[0] and not await _account_credentials(request):
+                            break
                         yield f"data: {json.dumps(event)}\n\n"
                     except asyncio.TimeoutError:
                         yield ": heartbeat\n\n"
             finally:
                 with _sub_lock:
-                    if q in _subscribers:
-                        _subscribers.remove(q)
+                    if subscriber in _subscribers:
+                        _subscribers.remove(subscriber)
 
         return StreamingResponse(generate(), media_type="text/event-stream")
 
@@ -1030,13 +1617,28 @@ if _FASTAPI_OK:
     async def onboarding_page():
         html_path = _UI_DIR / "onboarding.html"
         if html_path.exists():
-            return FileResponse(str(html_path))
+            return FileResponse(str(html_path), headers={"Cache-Control": "no-store"})
         return JSONResponse({"error": "Onboarding UI not found"}, status_code=404)
 
     @app.post("/onboarding/complete")
     async def onboarding_complete():
-        get_platform_services().permissions.mark_onboarded()
+        permissions = get_platform_services().permissions
+        snapshot = await asyncio.to_thread(permissions.get_all_permissions)
+        if not all(snapshot.get(key) is True for key in ("microphone", "input_monitoring", "accessibility")):
+            return JSONResponse({"error": "Finish enabling permissions before continuing."}, status_code=409)
+        permissions.mark_onboarded()
         return {"ok": True}
+
+    @app.api_route("/onboarding/state", methods=["GET", "POST"])
+    async def onboarding_state(request: Request):
+        permissions = get_platform_services().permissions
+        if request.method == "POST":
+            try:
+                body = await request.json()
+                permissions.save_onboarding_step(body.get("step") if isinstance(body, dict) else None)
+            except (ValueError, TypeError):
+                return JSONResponse({"error": "Choose a setup step from 1 to 5."}, status_code=400)
+        return JSONResponse({"step": permissions.onboarding_step()}, headers={"Cache-Control": "no-store"})
 
     @app.post("/onboarding/start")
     async def onboarding_start():
@@ -1051,14 +1653,14 @@ if _FASTAPI_OK:
     @app.get("/permissions")
     async def get_permissions():
         return JSONResponse(
-            get_platform_services().permissions.get_all_permissions(),
+            await asyncio.to_thread(get_platform_services().permissions.get_all_permissions),
             headers={"Cache-Control": "no-store"},
         )
 
     @app.post("/permissions/request/{perm_type}")
     async def request_permission(perm_type: str):
         permissions = get_platform_services().permissions
-        ok = permissions.request_permission(perm_type)
+        ok = await asyncio.to_thread(permissions.request_permission, perm_type)
         response = {"ok": ok}
         if getattr(permissions, "last_permission_request_opened_settings", False):
             response["opened_settings"] = True
@@ -1066,7 +1668,7 @@ if _FASTAPI_OK:
 
     @app.post("/permissions/open/{perm_type}")
     async def open_permission(perm_type: str):
-        ok = get_platform_services().permissions.open_system_settings(perm_type)
+        ok = await asyncio.to_thread(get_platform_services().permissions.open_system_settings, perm_type)
         return {"ok": ok}
 
 

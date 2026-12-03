@@ -6,8 +6,56 @@
 <title>Hush: Setup</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<!-- Permission icons: Lucide mic, keyboard, person-standing.
+Source: https://github.com/lucide-icons/lucide/tree/9cb3934c3628dfe3fbb34bc4c12209b2cee3a49f/icons
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Additional license notice:
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+[hidden] { display: none !important; }
 :root {
   --accent: #6b5ce7; --accent-bg: #f0eeff; --accent-dark: #5a4bd1;
   --success: #34c759; --danger: #ff3b30; --warn: #ff9500;
@@ -32,27 +80,38 @@ html, body { height: 100%; font-family: var(--font); background: var(--bg); colo
 .card { background: white; border: 1px solid var(--border); border-radius: var(--radius); padding: 40px 44px; width: 100%; max-width: 520px; box-shadow: 0 4px 24px rgba(0,0,0,.06); }
 
 /* Welcome */
-.logo-big { font-size: 48px; margin-bottom: 16px; }
+.setup-mark { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; margin-bottom: 24px; border-radius: 12px; background: var(--accent-bg); color: var(--accent); }
+.setup-mark svg { width: 23px; height: 23px; }
+.setup-mark.ready { color: #267443; background: #e6f3ea; }
 h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
+h1:focus { outline: none; }
 .subtitle { font-size: 15px; color: var(--text-2); line-height: 1.6; margin-bottom: 28px; }
+.intro-note { padding: 15px 16px; margin-bottom: 24px; border-radius: 9px; background: #f7f7fa; color: var(--text-2); font-size: 13px; line-height: 1.6; }
+.intro-note strong { display: block; color: var(--text-1); font-weight: 500; margin-bottom: 4px; }
 
 /* Permission rows */
-.perm-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 28px; }
+.perm-list { display: flex; flex-direction: column; gap: 12px; margin-bottom: 20px; }
 .perm-row {
   display: flex; align-items: center; gap: 14px;
   background: var(--bg); border: 1px solid var(--border);
   border-radius: 10px; padding: 14px 16px;
   transition: border-color .2s;
 }
-.perm-row.granted { border-color: var(--success); background: #f0fff4; }
-.perm-icon { font-size: 22px; flex-shrink: 0; }
-.perm-info { flex: 1; }
+.perm-row.granted { border-color: #d1e8d8; background: #f6fbf7; }
+.perm-icon { flex: 0 0 40px; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: #eeecfa; color: #5146a8; }
+.perm-icon svg { display: block; width: 24px; height: 24px; }
+.perm-info { flex: 1; min-width: 0; }
 .perm-name { font-size: 14px; font-weight: 600; }
-.perm-desc { font-size: 12px; color: var(--text-3); margin-top: 2px; }
-.perm-status { font-size: 20px; flex-shrink: 0; }
+.perm-desc { font-size: 12px; color: #6e7379; line-height: 1.5; margin-top: 2px; }
+.perm-status { font-size: 12px; font-weight: 500; color: var(--text-3); flex-shrink: 0; white-space: nowrap; }
+.granted .perm-status { padding: 5px 9px; border-radius: 20px; color: #267443; background: #e6f3ea; }
 .perm-btn { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--border); font-size: 12px; font-weight: 500; cursor: pointer; font-family: var(--font); background: white; color: var(--text-1); white-space: nowrap; transition: background .15s; flex-shrink: 0; }
 .perm-btn:hover { background: #f0f0f0; }
 .perm-btn:disabled { opacity: .4; cursor: default; }
+.permission-feedback { margin: 0 0 20px; padding: 11px 13px; border-radius: 8px; font-size: 13px; line-height: 1.5; color: var(--text-2); background: #f5f5f7; }
+.permission-feedback[data-state="success"] { color: #267443; background: #edf7f0; }
+.permission-feedback[data-state="restart"] { color: #866419; background: #fff8e7; }
+.form-feedback { padding: 11px 13px; margin-bottom: 20px; border-radius: 8px; background: #fff1ef; color: #9b3b30; font-size: 13px; line-height: 1.5; }
 
 /* Inline instructions (shown after Open Settings is clicked) */
 .perm-guide { display: none; margin-top: 10px; }
@@ -72,32 +131,37 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
 }
 
 /* Hotkey picker */
-.key-grid { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 28px; }
+.key-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 24px; }
 .key-chip {
-  padding: 8px 16px; border-radius: 8px; border: 2px solid var(--border);
-  font-size: 13px; font-weight: 500; cursor: pointer; font-family: 'SF Mono', monospace;
-  background: white; color: var(--text-1); transition: all .15s;
+  display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 58px;
+  padding: 12px; border-radius: 9px; border: 1px solid var(--border);
+  font-size: 13px; font-weight: 500; line-height: 1.4; text-align: left;
+  cursor: pointer; font-family: var(--font); background: white; color: var(--text-1); transition: all .15s;
 }
+.key-chip kbd { display: flex; align-items: center; justify-content: center; min-width: 29px; height: 28px; padding: 0 4px; border: 1px solid #dedee5; border-radius: 6px; background: #f8f8fa; color: #65646c; font: 12px 'SF Mono', monospace; }
+.key-chip span { min-width: 0; }
 .key-chip:hover { border-color: #c4bcf5; background: var(--accent-bg); }
 .key-chip.active { border-color: var(--accent); background: var(--accent-bg); color: var(--accent); }
+.key-chip.active kbd { background: white; color: var(--accent); border-color: #d4cef6; }
 
 /* Style cards */
-.level-mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 28px; }
-.level-mini { border: 2px solid var(--border); border-radius: 10px; padding: 16px; cursor: pointer; transition: all .2s; }
+.level-mini-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 24px; }
+.level-mini { position: relative; display: flex; flex-direction: column; align-items: flex-start; min-width: 0; min-height: 112px; border: 1px solid var(--border); border-radius: 9px; padding: 16px; cursor: pointer; transition: all .2s; background: white; text-align: left; font-family: var(--font); color: var(--text-1); }
 .level-mini:hover { border-color: #c4bcf5; }
 .level-mini.active { border-color: var(--accent); background: var(--accent-bg); }
-.level-mini h4 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
-.level-mini p { font-size: 11px; color: var(--text-3); line-height: 1.5; }
-.level-mini.active p { color: var(--text-2); }
+.choice-title { display: block; font-size: 14px; font-weight: 600; margin-bottom: 7px; padding-right: 18px; }
+.choice-description { display: block; font-size: 12px; color: #6e7379; line-height: 1.6; }
+.level-mini.active::after { content: '✓'; position: absolute; top: 15px; right: 14px; color: var(--accent); font-size: 14px; }
 
 /* Ready */
-.ready-icon { font-size: 64px; text-align: center; margin-bottom: 16px; }
-.ready-list { list-style: none; display: flex; flex-direction: column; gap: 8px; margin-bottom: 28px; }
-.ready-list li { font-size: 14px; color: var(--text-2); display: flex; align-items: center; gap: 8px; }
-.ready-list li::before { content: '✓'; color: var(--success); font-weight: 700; }
+.setup-summary { margin-bottom: 24px; padding: 0 16px; border: 1px solid var(--border); border-radius: 9px; background: #fafafb; }
+.summary-row { display: flex; justify-content: space-between; gap: 16px; align-items: center; padding: 15px 0; font-size: 13px; line-height: 1.5; }
+.summary-row + .summary-row { border-top: 1px solid var(--border); }
+.summary-row dt { color: #6e7379; }
+.summary-row dd { color: var(--text-1); font-weight: 500; text-align: right; }
 
 /* Footer buttons */
-.footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 20px; border-top: 1px solid var(--border); }
 .btn { padding: 10px 22px; border-radius: 9px; border: 1px solid var(--border); font-size: 14px; font-weight: 500; cursor: pointer; font-family: var(--font); transition: all .15s; }
 .btn-secondary { background: white; color: var(--text-2); }
 .btn-secondary:hover { background: #f5f5f5; }
@@ -105,13 +169,28 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
 .btn-primary:hover { background: var(--accent-dark); }
 .btn-primary:disabled { opacity: .45; cursor: default; }
 .btn-big { width: 100%; padding: 14px; font-size: 15px; font-weight: 600; }
+.btn:focus-visible, .key-chip:focus-visible, .level-mini:focus-visible, .perm-btn:focus-visible { outline: 3px solid #c4bcf5; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+@media (max-width: 540px) {
+  .shell { padding: 24px 16px; }
+  .card { padding: 28px 20px; }
+  .steps { margin-bottom: 28px; }
+  .step-line { width: 36px; }
+  .perm-row { gap: 10px; padding: 14px 12px; }
+  .perm-desc { line-height: 1.5; }
+  .perm-icon { flex-basis: 36px; width: 36px; height: 36px; border-radius: 9px; }
+  .perm-icon svg { width: 22px; height: 22px; }
+  .key-chip { gap: 8px; }
+  .footer .btn { padding-left: 16px; padding-right: 16px; }
+}
+@media (max-width: 359px) { .level-mini-grid { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
 <div class="shell">
 
   <!-- Step indicators -->
-  <div class="steps" id="step-indicators">
+  <div class="steps" id="step-indicators" role="group" aria-label="Setup progress">
     <div class="step-dot active" id="sd1">1</div>
     <div class="step-line" id="sl1"></div>
     <div class="step-dot" id="sd2">2</div>
@@ -125,27 +204,42 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
 
   <!-- Step 1: Welcome -->
   <div class="card" id="step1">
-    <div class="logo-big">🎙️</div>
+    <div class="setup-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg></div>
     <h1>Let's Hush.</h1>
-    <p class="subtitle">Hold a key, speak naturally, and release. Your thin desktop client streams audio to Hush Cloud and inserts the finished text wherever your cursor is.</p>
-    <button class="btn btn-primary btn-big" onclick="goTo(2)">Get started →</button>
+    <p class="subtitle">Turn your voice into text, wherever you write.</p>
+    <div class="intro-note"><strong>A few quick choices, then you're ready.</strong>Enable permissions, choose a hotkey, and set your cleanup style.</div>
+    <div class="footer"><button class="btn btn-primary btn-big" onclick="goTo(2)">Get started →</button></div>
   </div>
 
   <!-- Step 2: Permissions -->
   <div class="card" id="step2" style="display:none">
     <h1>Permissions</h1>
-    <p class="subtitle" style="margin-bottom:20px">Hush requests microphone, hotkey, and typing access as you enable them.</p>
+    <p class="subtitle" style="margin-bottom:24px">Enable these permissions so Hush can hear you, detect your hotkey, and type for you.</p>
     <div class="perm-list">
 
       <!-- Microphone -->
       <div>
         <div class="perm-row" id="pr-mic">
-          <span class="perm-icon">🎙</span>
+          <span class="perm-icon" aria-hidden="true"><svg aria-hidden="true" focusable="false" data-icon="mic"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M12 19v3" />
+  <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+  <rect x="9" y="2" width="6" height="13" rx="3" />
+</svg></span>
           <div class="perm-info">
             <div class="perm-name">Microphone</div>
             <div class="perm-desc">Required to hear your voice</div>
           </div>
-          <span class="perm-status" id="ps-mic">⏳</span>
+          <span class="perm-status" id="ps-mic" role="status">Checking…</span>
           <button class="perm-btn" id="pb-mic" onclick="grantPerm('microphone')">Allow</button>
         </div>
         <div class="perm-guide" id="guide-mic">
@@ -153,7 +247,6 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
             <h5>📋 What to do</h5>
             <ol>
               <li id="mic-guide-action">Choose <strong>Allow</strong> in the macOS microphone dialog.</li>
-              <li>Come back here. This check updates automatically.</li>
             </ol>
           </div>
         </div>
@@ -162,12 +255,32 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
       <!-- Input Monitoring -->
       <div>
         <div class="perm-row" id="pr-input">
-          <span class="perm-icon">⌨</span>
+          <span class="perm-icon" aria-hidden="true"><svg aria-hidden="true" focusable="false" data-icon="keyboard"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <path d="M10 8h.01" />
+  <path d="M12 12h.01" />
+  <path d="M14 8h.01" />
+  <path d="M16 12h.01" />
+  <path d="M18 8h.01" />
+  <path d="M6 8h.01" />
+  <path d="M7 16h10" />
+  <path d="M8 12h.01" />
+  <rect width="20" height="16" x="2" y="4" rx="2" />
+</svg></span>
           <div class="perm-info">
             <div class="perm-name">Input Monitoring</div>
             <div class="perm-desc">Required to detect your global hotkey</div>
           </div>
-          <span class="perm-status" id="ps-input">⏳</span>
+          <span class="perm-status" id="ps-input" role="status">Checking…</span>
           <button class="perm-btn" id="pb-input" onclick="grantPerm('input_monitoring')">Enable</button>
         </div>
         <div class="perm-guide" id="guide-input">
@@ -185,12 +298,27 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
       <!-- Accessibility -->
       <div>
         <div class="perm-row" id="pr-acc">
-          <span class="perm-icon">♿</span>
+          <span class="perm-icon" aria-hidden="true"><svg aria-hidden="true" focusable="false" data-icon="person-standing"
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <circle cx="12" cy="5" r="1" />
+  <path d="m9 20 3-6 3 6" />
+  <path d="m6 8 6 2 6-2" />
+  <path d="M12 10v4" />
+</svg></span>
           <div class="perm-info">
             <div class="perm-name">Accessibility</div>
             <div class="perm-desc">Required to type into other apps</div>
           </div>
-          <span class="perm-status" id="ps-acc">⏳</span>
+          <span class="perm-status" id="ps-acc" role="status">Checking…</span>
           <button class="perm-btn" id="pb-acc" onclick="grantPerm('accessibility')">Enable</button>
         </div>
         <div class="perm-guide" id="guide-acc">
@@ -199,13 +327,13 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
             <ol>
               <li>Choose <strong>Open System Settings</strong> in the macOS alert.</li>
               <li>Turn on <strong>Hush</strong> in Accessibility.</li>
-              <li>Come back here. The ❌ will turn ✅ automatically.</li>
             </ol>
           </div>
         </div>
       </div>
 
     </div>
+    <p id="permissions-message" class="permission-feedback" role="status" aria-live="polite" hidden></p>
     <div class="footer">
       <button class="btn btn-secondary" onclick="goTo(1)">Back</button>
       <button class="btn btn-primary" id="btn-perms-next" disabled onclick="goTo(3)">Continue →</button>
@@ -215,63 +343,51 @@ h1 { font-size: 26px; font-weight: 700; margin-bottom: 8px; }
   <!-- Step 3: Hotkey -->
   <div class="card" id="step3" style="display:none">
     <h1>Choose your hotkey</h1>
-    <p class="subtitle" style="margin-bottom:20px">This key starts recording when held down. Pick one that's easy to reach.</p>
-    <div class="key-grid" id="key-grid">
-      <span class="key-chip" data-key="cmd_r">⌘ Right Cmd</span>
-      <span class="key-chip" data-key="cmd">⌘ Cmd</span>
-      <span class="key-chip" data-key="ctrl_r">^ Right Ctrl</span>
-      <span class="key-chip active" data-key="ctrl_l">^ Left Ctrl</span>
-      <span class="key-chip" data-key="alt_r">⌥ Right Alt</span>
-      <span class="key-chip" data-key="f9">F9</span>
-      <span class="key-chip" data-key="f10">F10</span>
-      <span class="key-chip" data-key="f12">F12</span>
+    <p class="subtitle">Hold this key while you speak. Release it to finish.</p>
+    <div class="key-grid" id="key-grid" role="group" aria-label="Recording hotkey">
+      <button type="button" class="key-chip active" data-key="ctrl_l" aria-pressed="true"><kbd>⌃</kbd><span>Left Control</span></button>
+      <button type="button" class="key-chip" data-key="ctrl_r" aria-pressed="false"><kbd>⌃</kbd><span>Right Control</span></button>
+      <button type="button" class="key-chip" data-key="cmd" aria-pressed="false"><kbd>⌘</kbd><span>Command</span></button>
+      <button type="button" class="key-chip" data-key="cmd_r" aria-pressed="false"><kbd>⌘</kbd><span>Right Command</span></button>
+      <button type="button" class="key-chip" data-key="alt_r" aria-pressed="false"><kbd>⌥</kbd><span>Right Option</span></button>
+      <button type="button" class="key-chip" data-key="f9" aria-pressed="false"><kbd>F9</kbd><span>Function key</span></button>
+      <button type="button" class="key-chip" data-key="f10" aria-pressed="false"><kbd>F10</kbd><span>Function key</span></button>
+      <button type="button" class="key-chip" data-key="f12" aria-pressed="false"><kbd>F12</kbd><span>Function key</span></button>
     </div>
+    <p id="hotkey-message" class="form-feedback" role="status" aria-live="polite" hidden></p>
     <div class="footer">
       <button class="btn btn-secondary" onclick="goTo(2)">Back</button>
-      <button class="btn btn-primary" onclick="saveHotkey(); goTo(4)">Continue →</button>
+      <button class="btn btn-primary" onclick="saveHotkey(this)">Continue →</button>
     </div>
   </div>
 
   <!-- Step 4: Style -->
   <div class="card" id="step4" style="display:none">
     <h1>Choose your style</h1>
-    <p class="subtitle" style="margin-bottom:20px">How much should Hush clean up?<br>You can change this anytime in the dashboard.</p>
-    <div class="level-mini-grid">
-      <div class="level-mini" data-level="none">
-        <h4>None</h4>
-        <p>Exactly what you said, mistakes and all</p>
-      </div>
-      <div class="level-mini active" data-level="light">
-        <h4>Light ✦</h4>
-        <p>Removes fillers, fixes grammar only</p>
-      </div>
-      <div class="level-mini" data-level="medium">
-        <h4>Medium</h4>
-        <p>Improves clarity, mild rewording</p>
-      </div>
-      <div class="level-mini" data-level="high">
-        <h4>High</h4>
-        <p>Full polish and brevity</p>
-      </div>
+    <p class="subtitle">Choose how much to tidy your words. You can change this later.</p>
+    <div class="level-mini-grid" role="group" aria-label="Cleanup style">
+      <button type="button" class="level-mini" data-level="none" aria-pressed="false"><span class="choice-title">None</span><span class="choice-description">Your words, without edits.</span></button>
+      <button type="button" class="level-mini active" data-level="light" aria-pressed="true"><span class="choice-title">Light</span><span class="choice-description">Remove fillers and tidy grammar.</span></button>
+      <button type="button" class="level-mini" data-level="medium" aria-pressed="false"><span class="choice-title">Medium</span><span class="choice-description">Smooth grammar and wording.</span></button>
+      <button type="button" class="level-mini" data-level="high" aria-pressed="false"><span class="choice-title">High</span><span class="choice-description">Polish wording for clarity.</span></button>
     </div>
+    <p id="style-message" class="form-feedback" role="status" aria-live="polite" hidden></p>
     <div class="footer">
       <button class="btn btn-secondary" onclick="goTo(3)">Back</button>
-      <button class="btn btn-primary" onclick="saveStyle(); goTo(5)">Continue →</button>
+      <button class="btn btn-primary" onclick="saveStyle(this)">Continue →</button>
     </div>
   </div>
 
   <!-- Step 5: Ready -->
   <div class="card" id="step5" style="display:none">
-    <div class="ready-icon">🚀</div>
-    <h1>You're all set!</h1>
-    <p class="subtitle" style="margin-bottom:20px">Hush is running in your menu bar. Here's how to use it:</p>
-    <ul class="ready-list">
-      <li>Hold your hotkey and speak naturally</li>
-      <li>Release to transcribe and inject text</li>
-      <li>Right-click the menu bar icon to open the dashboard</li>
-      <li>Change your cleanup style anytime in the dashboard</li>
-    </ul>
-    <button class="btn btn-primary btn-big" onclick="complete()">Open Dashboard →</button>
+    <div class="setup-mark ready" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg></div>
+    <h1>Your setup is ready</h1>
+    <p class="subtitle" id="ready-description">Open the dashboard to connect your account and start dictating.</p>
+    <dl class="setup-summary">
+      <div class="summary-row"><dt>Recording hotkey</dt><dd id="summary-hotkey">Left Control</dd></div>
+      <div class="summary-row"><dt>Cleanup style</dt><dd id="summary-style">Light</dd></div>
+    </dl>
+    <div class="footer"><button class="btn btn-secondary" onclick="goTo(4)">Back</button><button class="btn btn-primary" onclick="complete()">Open dashboard →</button></div>
   </div>
 
 </div>
@@ -281,8 +397,43 @@ let currentStep = 1;
 let selectedKey = 'ctrl_l';
 let selectedLevel = 'light';
 let permPollTimer = null;
+let permissionRequest = null;
+const STEP_KEY = 'hush-onboarding-step-v1';
+let progressSave = Promise.resolve();
+let navigationVersion = 0;
+let hotkeyTouched = false;
+let styleTouched = false;
+const hotkeyNames = {ctrl_l: 'Left Control', ctrl_r: 'Right Control', cmd: 'Command', cmd_r: 'Right Command', alt_r: 'Right Option', f9: 'F9', f10: 'F10', f12: 'F12'};
+const styleNames = {none: 'None', light: 'Light', medium: 'Medium', high: 'High'};
+document.querySelectorAll('.card h1').forEach(heading => heading.setAttribute('tabindex', '-1'));
+
+function selectChoice(selector, key, value) {
+  document.querySelectorAll(selector).forEach(choice => {
+    const active = choice.dataset[key] === value;
+    choice.classList.toggle('active', active);
+    choice.setAttribute('aria-pressed', String(active));
+  });
+}
+
+function updateSummary() {
+  document.getElementById('summary-hotkey').textContent = hotkeyNames[selectedKey] || selectedKey;
+  document.getElementById('summary-style').textContent = styleNames[selectedLevel] || selectedLevel;
+}
+
+async function setupRequest(path, options = {}) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try { return await fetch(API + path, {...options, signal: controller.signal}); }
+  finally { clearTimeout(timeout); }
+}
+
+function validStep(step) {
+  return Number.isInteger(step) && step >= 1 && step <= 5;
+}
 
 function goTo(n) {
+  if (!validStep(n)) return;
+  navigationVersion++;
   document.getElementById('step' + currentStep).style.display = 'none';
   document.getElementById('step' + n).style.display = 'block';
   // Update step dots
@@ -290,6 +441,9 @@ function goTo(n) {
     const dot = document.getElementById('sd' + i);
     if (!dot) continue;
     dot.className = 'step-dot' + (i < n ? ' done' : i === n ? ' active' : '');
+    dot.setAttribute('aria-label', 'Step ' + i + ' of 5');
+    if (i === n) dot.setAttribute('aria-current', 'step');
+    else dot.removeAttribute('aria-current');
   }
   for (let i = 1; i <= 4; i++) {
     const line = document.getElementById('sl' + i);
@@ -297,21 +451,67 @@ function goTo(n) {
     line.className = 'step-line' + (i < n ? ' done' : '');
   }
   currentStep = n;
+  updateSummary();
+  document.getElementById('step' + n).querySelector('h1').focus({preventScroll: true});
+  try { sessionStorage.setItem(STEP_KEY, String(n)); } catch (_) {}
+  history.replaceState(null, '', '#step=' + n);
+  // Serialize writes so a slower previous request cannot overwrite a later step.
+  progressSave = progressSave.catch(() => {}).then(async () => {
+    const response = await setupRequest('/onboarding/state', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({step: n}),
+    });
+    if (!response.ok) throw new Error('Could not save setup progress.');
+  });
+  progressSave.catch(() => {});
   if (n === 2) startPermPoll();
   else stopPermPoll();
 }
 
 // ── Permissions ───────────────────────────────────────────────────── //
+function showPermissionsMessage(text, state = '') {
+  const message = document.getElementById('permissions-message');
+  message.textContent = text;
+  message.dataset.state = state;
+  message.hidden = !text;
+}
+
 async function pollPerms() {
+  if (currentStep !== 2 || permissionRequest) return;
+  const controller = new AbortController();
+  permissionRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 5000);
   try {
-    await fetch(API + '/onboarding/reconnect', { method: 'POST' });
-    const p = await fetch(API + '/permissions?at=' + Date.now(), { cache: 'no-store' }).then(r => r.json());
+    // Reconnection signalling must not block reading the current permissions.
+    fetch(API + '/onboarding/reconnect', {method: 'POST', signal: controller.signal}).catch(() => {});
+    const response = await fetch(API + '/permissions?at=' + Date.now(), {cache: 'no-store', signal: controller.signal});
+    if (!response.ok) throw new Error('Hush is reconnecting.');
+    const p = await response.json();
+    if (!['microphone', 'input_monitoring', 'accessibility'].every(key => typeof p[key] === 'boolean')) {
+      throw new Error('Permission check unavailable.');
+    }
+    if (currentStep !== 2) return;
     updatePermRow('mic', p.microphone);
     updatePermRow('input', p.input_monitoring);
     updatePermRow('acc', p.accessibility);
     const allOK = p.microphone && p.input_monitoring && p.accessibility;
     document.getElementById('btn-perms-next').disabled = !allOK;
-  } catch(e) {}
+    if (allOK) showPermissionsMessage('✓ All permissions enabled', 'success');
+    else if (p.restart_required) showPermissionsMessage('Restart Hush to apply your permissions.', 'restart');
+    else showPermissionsMessage('');
+  } catch(e) {
+    if (currentStep === 2) {
+      document.getElementById('btn-perms-next').disabled = true;
+      showPermissionsMessage('Hush is reconnecting. Keep this window open.');
+    }
+  } finally {
+    clearTimeout(timeout);
+    permissionRequest = null;
+    if (currentStep === 2) {
+      clearTimeout(permPollTimer);
+      permPollTimer = setTimeout(pollPerms, 1500);
+    }
+  }
 }
 
 function updatePermRow(key, granted) {
@@ -320,21 +520,30 @@ function updatePermRow(key, granted) {
   const btn  = document.getElementById('pb-' + key);
   if (granted) {
     row.classList.add('granted');
-    stat.textContent = '✅';
+    stat.textContent = '✓ Allowed';
+    stat.hidden = false;
+    stat.setAttribute('aria-label', 'Permission allowed');
     btn.disabled = true;
+    btn.hidden = true;
+    const guideId = {mic: 'guide-mic', input: 'guide-input', acc: 'guide-acc'}[key];
+    document.getElementById(guideId).classList.remove('visible');
   } else {
     row.classList.remove('granted');
-    stat.textContent = '❌';
+    stat.textContent = '';
+    stat.hidden = true;
+    stat.removeAttribute('aria-label');
     btn.disabled = false;
+    btn.hidden = false;
   }
 }
 
 function startPermPoll() {
-  permPollTimer = setInterval(pollPerms, 1500);
+  clearTimeout(permPollTimer);
   pollPerms(); // immediate
 }
 function stopPermPoll() {
-  if (permPollTimer) { clearInterval(permPollTimer); permPollTimer = null; }
+  if (permPollTimer) { clearTimeout(permPollTimer); permPollTimer = null; }
+  if (permissionRequest) permissionRequest.abort();
 }
 
 async function grantPerm(type) {
@@ -371,62 +580,94 @@ async function grantPerm(type) {
 // ── Hotkey ────────────────────────────────────────────────────────── //
 document.querySelectorAll('.key-chip').forEach(chip => {
   chip.addEventListener('click', () => {
-    document.querySelectorAll('.key-chip').forEach(c => c.classList.remove('active'));
-    chip.classList.add('active');
+    hotkeyTouched = true;
     selectedKey = chip.dataset.key;
+    selectChoice('.key-chip', 'key', selectedKey);
+    updateSummary();
   });
 });
 
-async function saveHotkey() {
+async function saveSettings(settings, nextStep, button, messageId) {
+  const version = navigationVersion;
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = 'Saving…';
+  const message = document.getElementById(messageId);
+  message.hidden = true;
   try {
-    await fetch(API + '/settings', {
+    const response = await setupRequest('/settings', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ hotkey: selectedKey }),
+      body: JSON.stringify(settings),
     });
-  } catch(e) {}
+    if (!response.ok) throw new Error('Settings were not saved.');
+    message.textContent = '';
+    if (navigationVersion === version) goTo(nextStep);
+  } catch(e) {
+    message.textContent = 'Could not save your choice. Make sure Hush is open, then try again.';
+    message.hidden = false;
+  } finally { button.disabled = false; button.textContent = label; }
+}
+
+async function saveHotkey(button) {
+  return saveSettings({hotkey: selectedKey}, 4, button, 'hotkey-message');
 }
 
 // ── Style ─────────────────────────────────────────────────────────── //
 document.querySelectorAll('.level-mini').forEach(card => {
   card.addEventListener('click', () => {
-    document.querySelectorAll('.level-mini').forEach(c => c.classList.remove('active'));
-    card.classList.add('active');
+    styleTouched = true;
     selectedLevel = card.dataset.level;
+    selectChoice('.level-mini', 'level', selectedLevel);
+    updateSummary();
   });
 });
 
-async function saveStyle() {
-  try {
-    await fetch(API + '/settings', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cleanup_level: selectedLevel }),
-    });
-  } catch(e) {}
+async function saveStyle(button) {
+  return saveSettings({cleanup_level: selectedLevel}, 5, button, 'style-message');
 }
 
 // ── Complete ──────────────────────────────────────────────────────── //
 async function complete() {
   try {
-    await fetch(API + '/onboarding/complete', { method: 'POST' });
-  } catch(e) {}
-  window.location.href = '/';
+    await progressSave;
+    const response = await setupRequest('/onboarding/complete', {method: 'POST'});
+    if (!response.ok) { goTo(2); return; }
+    try { sessionStorage.removeItem(STEP_KEY); } catch (_) {}
+    window.location.href = '/';
+  } catch(e) { goTo(2); }
 }
 
 // Pre-select the hotkey that's already configured
 fetch(API + '/status').then(r => r.json()).then(s => {
   const hk = s.hotkey || 'ctrl_l';
-  selectedKey = hk;
-  document.querySelectorAll('.key-chip').forEach(c => {
-    c.classList.toggle('active', c.dataset.key === hk);
-  });
+  if (!hotkeyTouched) { selectedKey = hk; selectChoice('.key-chip', 'key', hk); }
   const lvl = s.cleanup_level || 'light';
-  selectedLevel = lvl;
-  document.querySelectorAll('.level-mini').forEach(c => {
-    c.classList.toggle('active', c.dataset.level === lvl);
-  });
+  if (!styleTouched) { selectedLevel = lvl; selectChoice('.level-mini', 'level', lvl); }
+  if (s.desktop_account && s.desktop_account.connected) {
+    document.getElementById('ready-description').textContent = 'Hold your hotkey, speak naturally, and release to insert your text.';
+  }
+  updateSummary();
 }).catch(() => {});
 
-fetch(API + '/onboarding/start', { method: 'POST' }).catch(() => {});
+async function restoreProgress() {
+  let saved = 0;
+  try { saved = Number(sessionStorage.getItem(STEP_KEY)); } catch (_) {}
+  const hashStep = Number(new URLSearchParams(location.hash.slice(1)).get('step'));
+  if (validStep(hashStep) || validStep(saved)) {
+    goTo(validStep(hashStep) ? hashStep : saved);
+    return;
+  }
+  try {
+    const response = await setupRequest('/onboarding/state', {cache: 'no-store'});
+    if (!response.ok) throw new Error('Setup progress unavailable.');
+    const state = await response.json();
+    if (navigationVersion !== 0) return;
+    goTo(validStep(state.step) ? state.step : 1);
+  } catch (_) {
+    if (navigationVersion === 0) setTimeout(restoreProgress, 1500);
+  }
+}
+restoreProgress();
 window.addEventListener('focus', () => {
   if (currentStep === 2) pollPerms();
 });

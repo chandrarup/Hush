@@ -19,6 +19,7 @@ DATA = [
     ("ui", [
         str(REPO_ROOT / "voiceflow/web/ui/index.html"),
         str(REPO_ROOT / "voiceflow/web/ui/onboarding.html"),
+        str(REPO_ROOT / "voiceflow/web/ui/connection.html"),
     ]),
 ]
 OPTIONS = {

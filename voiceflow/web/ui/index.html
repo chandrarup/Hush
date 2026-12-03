@@ -1,6 +1,53 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+<!-- Microphone icon: Lucide mic.
+Source: https://github.com/lucide-icons/lucide/tree/9cb3934c3628dfe3fbb34bc4c12209b2cee3a49f/icons
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Additional license notice:
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Hush</title>
@@ -71,13 +118,22 @@ nav { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 .main { flex: 1; overflow: hidden; display: flex; flex-direction: column; }
 .topbar {
   height: 56px; flex-shrink: 0;
-  display: flex; align-items: center; justify-content: flex-end;
+  display: flex; align-items: center; justify-content: space-between; gap:16px;
   padding: 0 24px;
   background: var(--content-bg); border-bottom: 1px solid var(--border);
 }
+.account-indicator { display:flex; align-items:center; gap:8px; min-width:0; font-size:12px; color:var(--text-2); }
+.account-indicator p { margin:0; overflow-wrap:anywhere; }
+.account-indicator:has(p:not([hidden]))::before { content:''; flex-shrink:0; width:7px; height:7px; border-radius:50%; background:var(--text-3); }
+.account-indicator[data-connected="true"]:has(p:not([hidden]))::before { background:var(--success); }
+@media(max-width:700px) { .topbar { height:auto; min-height:56px; padding:12px 16px; flex-wrap:wrap; } }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
 .page { display: none; flex: 1; overflow-y: auto; padding: 32px 40px; }
-.page.active { display: flex; flex-direction: column; }
+.page.active { display:flex; flex-direction:column; overflow-anchor:none; }
+.page > * { flex-shrink:0; }
+#cloud-connection:not([hidden]) { display: flex; }
+.main[data-connection-required] .page:not(#cloud-connection) { display: none; }
+#cloud-connection-form { display: grid; gap: 12px; max-width: 360px; width: 100%; }
 
 /* ── Page header ──────────────────────────────────────── */
 .page-header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 28px; gap: 16px; }
@@ -132,6 +188,8 @@ nav { flex: 1; display: flex; flex-direction: column; gap: 2px; }
 }
 .transcribe-result.error { color: var(--recording); }
 .live-transcript { min-height: 22px; }
+.live-provisional { opacity: 0.65; }
+.live-save-status { grid-column: 1 / -1; }
 .diagnostic-upload { margin-bottom: 28px; }
 .diagnostic-upload > summary {
   cursor: pointer; color: var(--text-3); font-size: 12px; font-weight: 600;
@@ -317,7 +375,8 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
   .nav-item .icon { display: none; }
   .sidebar-bottom { display: none; }
   .main { overflow: visible; min-width: 0; }
-  .topbar { height: 48px; padding: 0 16px; }
+  .topbar { height:auto; min-height:56px; padding:12px 16px; flex-wrap:wrap; }
+  .topbar-actions { flex-wrap:wrap; }
   .page { padding: 22px 16px; overflow: visible; }
   .banner { align-items: flex-start; flex-direction: column; gap: 16px; padding: 22px; }
   .transcribe-panel { grid-template-columns: 1fr; padding: 16px; }
@@ -368,10 +427,26 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
   <!-- Main -->
   <div class="main">
     <header class="topbar" aria-label="Global controls">
+      <div class="account-indicator" id="account-indicator">
+        <p id="desktop-account-status" role="status" hidden></p>
+        <p id="browser-account-status" role="status" hidden></p>
+      </div>
       <div class="topbar-actions">
+        <button class="btn" id="btn-desktop-account" type="button" hidden>Sign in to Hush</button>
+        <button class="btn" id="btn-renew-desktop" type="button" hidden>Renew Mac session</button>
+        <button class="btn" id="btn-sign-out" type="button" hidden>Sign out</button>
         <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false">☾ Dark mode</button>
       </div>
     </header>
+
+    <div class="page" id="cloud-connection" hidden>
+      <form id="cloud-connection-form">
+        <label for="cloud-team-token">Hush team token</label>
+        <input id="cloud-team-token" type="password" required>
+        <button class="btn primary" type="submit">Connect</button>
+        <p id="cloud-connection-message" role="status">Connect to view your cloud history.</p>
+      </form>
+    </div>
 
     <!-- Home page -->
     <div class="page active" id="page-home">
@@ -399,7 +474,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
       <div class="banner">
         <div class="banner-text">
           <h2>Make Hush sound like <em>you</em></h2>
-          <p>Hold your hotkey, speak naturally, and text appears instantly.</p>
+          <p>Hold your hotkey, speak naturally, and watch your words appear as you speak.</p>
         </div>
         <div class="hotkey-badge" id="hotkey-badge">Left Control</div>
       </div>
@@ -411,6 +486,7 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
         </div>
         <div class="transcribe-meta" id="live-session-client">No active session</div>
         <div class="transcribe-result live-transcript" id="live-transcript" role="status" aria-live="polite">Hold the Hush hotkey on an authorized computer to begin.</div>
+        <div class="transcribe-meta live-save-status" id="live-save-status" role="status" hidden></div>
       </section>
 
       <details class="diagnostic-upload">
@@ -442,7 +518,14 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
         <button class="btn danger" id="btn-clear-all">Clear all</button>
       </div>
       <input class="search-bar" type="search" placeholder="Search transcriptions…" id="search-input">
+      <p id="desktop-history-link" hidden>Dictation history is stored in the <a id="cloud-history-url" rel="noopener" target="_blank">cloud dashboard</a>.</p>
       <div id="history-feed"></div>
+      <section id="recordings-panel" hidden aria-labelledby="recordings-heading">
+        <h2 id="recordings-heading">Recordings</h2>
+        <p>Audio is available for seven days.</p>
+        <ul id="recordings-list"></ul>
+        <p id="recordings-status" role="status"></p>
+      </section>
     </div>
 
     <!-- Style page -->
@@ -592,27 +675,113 @@ html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #555; }
         </div>
       </div>
 
+      <div id="vocabulary-field" hidden>
+        <label for="vocabulary">Vocabulary, one term per line</label>
+        <textarea id="vocabulary" rows="4"></textarea>
+      </div>
       <button class="btn primary" id="btn-save-settings" style="margin-top:8px">Save settings</button>
     </div>
 
   </div><!-- /main -->
 </div><!-- /app -->
 
+<script src="/ui/live_transcript.js"></script>
 <script>
 const API = window.location.origin;
 const TOKEN_STORAGE_KEY = 'hush-team-token';
 const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 const suppliedToken = hash.get('token');
+let previousToken = suppliedToken || sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
+sessionStorage.removeItem(TOKEN_STORAGE_KEY);
 if (suppliedToken) {
-  sessionStorage.setItem(TOKEN_STORAGE_KEY, suppliedToken);
   history.replaceState(null, '', window.location.pathname + window.location.search);
 }
-const TEAM_TOKEN = sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
 
-function apiFetch(url, options = {}) {
-  const headers = new Headers(options.headers || {});
-  if (TEAM_TOKEN) headers.set('Authorization', 'Bearer ' + TEAM_TOKEN);
-  return fetch(url, {...options, headers});
+const cloudConnection = document.getElementById('cloud-connection');
+const cloudConnectionMessage = document.getElementById('cloud-connection-message');
+const cloudTokenInput = document.getElementById('cloud-team-token');
+const signOutButton = document.getElementById('btn-sign-out');
+const desktopAccountButton = document.getElementById('btn-desktop-account');
+const renewDesktopButton = document.getElementById('btn-renew-desktop');
+const desktopAccountStatus = document.getElementById('desktop-account-status');
+const browserAccountStatus = document.getElementById('browser-account-status');
+const SESSION_WARNING_SECONDS = 15 * 60;
+let accountMode = false;
+
+function expiresSoon(expiresAt) {
+  return Number.isFinite(expiresAt) && expiresAt - Date.now() / 1000 < SESSION_WARNING_SECONDS;
+}
+
+function renderBrowserAccount(status) {
+  const showWarning = accountMode && expiresSoon(status.account_expires_at);
+  browserAccountStatus.hidden = !showWarning;
+  const message = showWarning ? 'Your browser session expires soon. Sign out and sign in again to renew it.' : (accountMode ? 'Hush account signed in' : '');
+  if (accountMode && !showWarning) { browserAccountStatus.hidden = false; document.getElementById('account-indicator').dataset.connected = 'true'; }
+  if (browserAccountStatus.textContent !== message) browserAccountStatus.textContent = message;
+}
+
+function renderDesktopAccount(account, setupError) {
+  if (!account) {
+    if (setupError) {
+      desktopAccountStatus.hidden = false;
+      desktopAccountStatus.textContent = setupError;
+    }
+    return;
+  }
+  document.getElementById('account-indicator').dataset.connected = String(account.connected && !account.connecting);
+  desktopAccountButton.hidden = false;
+  desktopAccountButton.disabled = account.connecting;
+  desktopAccountButton.dataset.action = account.connected ? 'disconnect' : 'connect';
+  desktopAccountButton.textContent = account.connected ? 'Disconnect this Mac' : 'Sign in to Hush';
+  desktopAccountStatus.hidden = false;
+  const showWarning = account.connected && expiresSoon(account.expires_at);
+  document.getElementById('account-indicator').title = account.connected ? 'This Mac is signed in for cloud dictation. Recording starts when you hold your hotkey.' : 'Sign in to enable cloud dictation on this Mac.';
+  renewDesktopButton.hidden = !showWarning;
+  renewDesktopButton.disabled = account.connecting;
+  const message = account.connecting ? account.message : account.connected
+    ? (showWarning ? 'Your Mac session expires soon. Renew it before recording.' : 'Hush Cloud connected')
+    : (account.message || 'Sign in to use cloud dictation.');
+  if (desktopAccountStatus.textContent !== message) desktopAccountStatus.textContent = message;
+}
+
+async function updateDesktopAccount(action) {
+  try {
+    const response = await apiFetch(API + '/desktop-account/' + action, {method: 'POST'});
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error);
+    renderDesktopAccount(payload);
+  } catch (error) {
+    desktopAccountStatus.textContent = error.message;
+  }
+}
+desktopAccountButton.addEventListener('click', () => updateDesktopAccount(desktopAccountButton.dataset.action));
+renewDesktopButton.addEventListener('click', () => updateDesktopAccount('connect'));
+
+function showCloudConnection(message = 'Connect to view your cloud history.') {
+  cloudConnectionMessage.textContent = message;
+  cloudConnection.hidden = false;
+  cloudConnection.parentElement.setAttribute('data-connection-required', '');
+  signOutButton.hidden = true;
+}
+
+async function apiFetch(url, options = {}) {
+  const response = await fetch(url, options);
+  if (response.status === 401) {
+    if (accountMode) {
+      window.location.replace('/account');
+      throw new Error('Sign in to Hush.');
+    }
+    if (cloudConnection.hidden) showCloudConnection();
+    throw new Error('Connect to view cloud history.');
+  }
+  return response;
+}
+
+async function requestBrowserSession(token) {
+  return fetch(API + '/browser-session', {
+    method: 'POST',
+    headers: {'Authorization': 'Bearer ' + token},
+  });
 }
 
 function showHomeTop() {
@@ -641,6 +810,17 @@ applyTheme(localStorage.getItem(THEME_STORAGE_KEY) || 'light');
 themeToggle.addEventListener('click', () => {
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 });
+
+// Quartz Unicode typing uses virtual key 0 (KeyA), including for spaces.
+// On a read-only dashboard surface Chrome treats those spaces as Page Down.
+// Cancel that default action before it starts; real Space keys and editable
+// fields retain their normal keyboard behavior.
+document.addEventListener('keydown', event => {
+  if (event.key !== ' ' || event.code === 'Space' || event.ctrlKey || event.metaKey || event.altKey) return;
+  const target = event.target instanceof Element ? event.target : null;
+  if (target?.closest('input, textarea, select') || target?.isContentEditable) return;
+  event.preventDefault();
+}, true);
 
 // ── Navigation ──────────────────────────────────────────────────── //
 document.querySelectorAll('.nav-item').forEach(el => {
@@ -717,6 +897,11 @@ function escHtml(s) {
   return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 function renderFeed(entries, container, limit) {
+  const page = container.closest('.page');
+  const scrollTop = page?.scrollTop;
+  const fingerprint = JSON.stringify(limit ? entries.slice(0, limit) : entries);
+  if (container.dataset.entries === fingerprint) return;
+  container.dataset.entries = fingerprint;
   container.innerHTML = '';
   if (!entries.length) {
     container.innerHTML = '<div class="feed-empty">No dictations yet. Hold your hotkey and start speaking.</div>';
@@ -731,6 +916,7 @@ function renderFeed(entries, container, limit) {
     container.appendChild(label);
     groups[dateKey].forEach(e => container.appendChild(buildEntryCard(e)));
   });
+  if (page) page.scrollTop = scrollTop;
 }
 
 // ── Home ─────────────────────────────────────────────────────────── //
@@ -860,6 +1046,16 @@ async function loadHome() {
     if (engineOption) engineOption.textContent = `Whisper ${status.web_model || 'base.en'}`;
     document.getElementById('sel-model').value = status.ollama_model || 'llama3.2:3b';
     if (status.live_sessions?.length) updateLiveSession(status.live_sessions[0]);
+    if (status.last_desktop_transcript !== undefined && status.status === 'idle') {
+      document.getElementById('live-transcript').textContent = status.last_desktop_transcript || 'No speech detected.';
+    }
+    if (status.cloud_url) {
+      const cloudHistory = new URL(status.cloud_url);
+      if (cloudHistory.protocol === 'https:' || cloudHistory.protocol === 'http:') {
+        document.getElementById('cloud-history-url').href = cloudHistory.href;
+        document.getElementById('desktop-history-link').hidden = false;
+      }
+    }
   } catch(e) {
     console.error('Home load failed', e);
   }
@@ -872,8 +1068,48 @@ async function loadHistory() {
   try {
     allEntries = await apiFetch(API+'/history').then(r=>r.json());
     renderHistory(allEntries);
+    if (accountMode) await loadRecordings();
   } catch(e) {
     document.getElementById('history-feed').innerHTML = '<div class="feed-empty">Could not load history.</div>';
+  }
+}
+
+async function loadRecordings() {
+  const list = document.getElementById('recordings-list');
+  const message = document.getElementById('recordings-status');
+  try {
+    const response = await apiFetch(API + '/recordings');
+    if (!response.ok) throw new Error('Could not load recordings.');
+    const records = await response.json();
+    list.replaceChildren();
+    for (const record of records) {
+      const item = document.createElement('li');
+      const download = document.createElement('a');
+      const url = API + '/recordings/' + encodeURIComponent(record.id);
+      download.href = url;
+      download.textContent = record.original_filename;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn danger';
+      remove.textContent = 'Delete audio';
+      remove.addEventListener('click', async () => {
+        if (!confirm('Delete this audio recording and keep its transcript?')) return;
+        remove.disabled = true;
+        try {
+          const result = await apiFetch(url, {method: 'DELETE'});
+          if (!result.ok) throw new Error('Could not delete the recording.');
+          await loadRecordings();
+        } catch (error) {
+          message.textContent = error.message;
+          remove.disabled = false;
+        }
+      });
+      item.append(download, ' · ' + fmtDate(record.created_at) + ' ', remove);
+      list.append(item);
+    }
+    message.textContent = records.length ? '' : 'No recordings available.';
+  } catch (error) {
+    message.textContent = error.message;
   }
 }
 
@@ -1021,6 +1257,7 @@ async function removeSnippet(index, version) {
 }
 
 async function deleteEntry(id, btn) {
+  if (accountMode && !confirm('Delete this transcript and its recording?')) return;
   btn.disabled = true;
   try {
     const response = await apiFetch(API+'/history/'+id, {method:'DELETE'});
@@ -1116,6 +1353,9 @@ document.getElementById('btn-save-settings').addEventListener('click', async () 
   const payload = {
     ollama_model: document.getElementById('sel-model').value,
   };
+  if (accountMode) {
+    payload.vocabulary = document.getElementById('vocabulary').value.split('\n').map(word => word.trim()).filter(Boolean);
+  }
   try {
     const response = await apiFetch(API+'/settings', {
       method:'POST', headers:{'Content-Type':'application/json'},
@@ -1145,11 +1385,19 @@ function updateStatusDot(status, updatedAt = 0) {
   txt.textContent = {idle:'Idle', recording:'Recording…', processing:'Processing…'}[status] || status;
 }
 
+const finalizedSessions = new Set();
+function markSessionFinal(sessionId) {
+  if (!sessionId) return;
+  finalizedSessions.add(sessionId);
+  if (finalizedSessions.size > 100) finalizedSessions.delete(finalizedSessions.values().next().value);
+}
+
 function updateLiveSession(session) {
+  if (session && finalizedSessions.has(session.session_id)) return;
   const meta = document.getElementById('live-session-meta');
   const client = document.getElementById('live-session-client');
   const transcript = document.getElementById('live-transcript');
-  if (!session || session.status === 'closed') {
+  if (!session || ['closed', 'final'].includes(session.status)) {
     meta.textContent = 'Waiting for a desktop client';
     client.textContent = 'No active session';
     return;
@@ -1160,7 +1408,29 @@ function updateLiveSession(session) {
     : 'Receiving microphone audio · ' + seconds + 's';
   client.textContent = session.client_id || 'Desktop client';
   transcript.classList.remove('error');
-  if (session.partial) transcript.textContent = session.partial;
+  if (session.partial) renderLivePreview({...session, text: session.partial});
+}
+
+let liveTranscriptRenderer = null;
+let savingSession = null;
+function getLiveTranscriptRenderer() {
+  if (!liveTranscriptRenderer) {
+    liveTranscriptRenderer = new HushLiveTranscript(document.getElementById('live-transcript'));
+  }
+  return liveTranscriptRenderer;
+}
+function renderLivePreview(event) {
+  if (savingSession && savingSession !== event.session_id) {
+    savingSession = null;
+    setLiveSaveStatus('');
+  }
+  getLiveTranscriptRenderer().preview(event);
+}
+
+function setLiveSaveStatus(text) {
+  const status = document.getElementById('live-save-status');
+  status.textContent = text;
+  status.hidden = !text;
 }
 
 // ── SSE live events ──────────────────────────────────────────────── //
@@ -1168,21 +1438,49 @@ let eventController = null;
 let reconnectTimer = null;
 
 function handleServerEvent(event) {
+  if (event.activity) updateStatusDot(event.activity, event.updated_at);
   if (event.type === 'status') updateStatusDot(event.value, event.updated_at);
   if (event.type === 'live_session') updateLiveSession(event.session);
+  if (event.session && event.type !== 'live_session') updateLiveSession(event.session);
   if (event.type === 'partial_transcript') {
-    const transcript = document.getElementById('live-transcript');
-    transcript.classList.remove('error');
-    transcript.textContent = event.text || 'Listening...';
+    if (finalizedSessions.has(event.session_id)) return;
+    renderLivePreview(event);
+  }
+  if (event.type === 'transcript_ready') {
+    const receivedAt = performance.now();
+    if (!getLiveTranscriptRenderer().finish(event)) return;
+    markSessionFinal(event.session_id);
+    savingSession = event.session_id;
+    setLiveSaveStatus('Saving to history…');
+    updateLiveSession(null);
+    if (event.timings) {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        performance.measure('hush-transcript-ready-render', {start: receivedAt, end: performance.now()});
+      }));
+    }
   }
   if (event.type === 'final_transcript') {
-    document.getElementById('live-transcript').textContent = event.text || 'No speech detected.';
-    showHomeTop();
+    markSessionFinal(event.session_id);
+    const displayed = getLiveTranscriptRenderer().finish(event);
+    const acknowledged = Boolean(savingSession && savingSession === event.session_id);
+    if (acknowledged) {
+      savingSession = null;
+      setLiveSaveStatus(event.history_status === 'failed' ? 'Could not save to history.' : '');
+    } else if (displayed) {
+      setLiveSaveStatus(event.history_status === 'failed' ? 'Could not save to history.' : '');
+    }
+    if (!displayed && !acknowledged) return;
+    if (displayed) updateLiveSession(null);
+    loadHome();
   }
   if (event.type === 'session_error') {
-    const transcript = document.getElementById('live-transcript');
-    transcript.textContent = event.message || 'Cloud transcription failed.';
-    transcript.classList.add('error');
+    if (savingSession && (!event.session_id || savingSession === event.session_id)) {
+      savingSession = null;
+      setLiveSaveStatus('History save was not confirmed.');
+      return;
+    }
+    getLiveTranscriptRenderer().finish({...event, message: event.message || 'Cloud transcription failed.'}, true);
+    updateLiveSession(null);
   }
   if (event.type === 'new_entry') {
     if (!event.entry || event.entry.id == null || allEntries.some(entry => entry.id === event.entry.id)) return;
@@ -1205,6 +1503,7 @@ function scheduleSSEReconnect(controller) {
 }
 
 async function connectSSE() {
+  if (!cloudConnection.hidden) return;
   if (eventController) eventController.abort();
   const controller = new AbortController();
   eventController = controller;
@@ -1243,21 +1542,84 @@ async function connectSSE() {
 }
 
 // ── Boot ─────────────────────────────────────────────────────────── //
-loadHome();
-connectSSE();
+async function startDashboard() {
+  if (previousToken) {
+    const token = previousToken;
+    previousToken = '';
+    try {
+      await requestBrowserSession(token);
+    } catch (error) {
+      showCloudConnection('Could not connect to Hush. Try again when the server is available.');
+    }
+  }
+  const response = await fetch(API + '/status');
+  if (response.status === 401) {
+    const result = await response.json();
+    if (result.account_mode === true) {
+      window.location.replace('/account');
+      return;
+    }
+    showCloudConnection();
+    return;
+  }
+  if (!response.ok) throw new Error('Hush could not load the dashboard.');
+  const status = await response.json();
+  accountMode = status.account_mode === true;
+  renderBrowserAccount(status);
+  document.getElementById('recordings-panel').hidden = !accountMode;
+  document.getElementById('vocabulary-field').hidden = !accountMode;
+  if (accountMode) document.getElementById('vocabulary').value = (status.vocabulary || []).join('\n');
+  renderDesktopAccount(status.desktop_account, status.desktop_account_error);
+  cloudConnection.hidden = true;
+  cloudConnection.parentElement.removeAttribute('data-connection-required');
+  signOutButton.hidden = window.location.protocol !== 'https:';
+  await loadHome();
+  connectSSE();
+}
+
+document.getElementById('cloud-connection-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  try {
+    const response = await requestBrowserSession(cloudTokenInput.value.trim());
+    if (!response.ok) {
+      showCloudConnection(response.status === 401 ? 'The team token was rejected.' : 'Could not connect to Hush.');
+      return;
+    }
+    await startDashboard();
+  } catch (error) {
+    showCloudConnection('Could not connect to Hush. Try again when the server is available.');
+  } finally {
+    cloudTokenInput.value = '';
+  }
+});
+
+signOutButton.addEventListener('click', async () => {
+  try {
+    const response = await fetch(API + (accountMode ? '/account/session' : '/browser-session'), {method: 'DELETE'});
+    if (!response.ok) throw new Error('Could not sign out.');
+    window.location.reload();
+  } catch (error) {
+    alert(error.message);
+  }
+});
+
+startDashboard().catch(error => showCloudConnection(error.message));
 window.addEventListener('beforeunload', () => {
   if (eventController) eventController.abort();
 });
 // Poll status every 2s
 setInterval(async () => {
+  if (!cloudConnection.hidden) return;
   try {
     const s = await apiFetch(API+'/status').then(r=>r.json());
     updateStatusDot(s.status, s.status_updated_at);
+    renderDesktopAccount(s.desktop_account, s.desktop_account_error);
+    renderBrowserAccount(s);
   } catch(e) {}
 }, 2000);
 // Events are connection-local; refresh durable history across all replicas.
 setInterval(() => {
-  if (document.hidden) return;
+  if (document.hidden || !cloudConnection.hidden) return;
   if (document.getElementById('page-history').classList.contains('active')) loadHistory();
   else if (document.getElementById('page-home').classList.contains('active')) loadHome();
 }, 10000);

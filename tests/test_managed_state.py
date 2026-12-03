@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from sqlalchemy import create_engine, text
+
 from voiceflow.cloud import managed_state
 from voiceflow.config import snippets
 from voiceflow.core import history
@@ -19,7 +21,57 @@ def test_committed_migration_contains_real_managed_schema():
 def test_migration_discovery_ignores_macos_sidecar_files():
     discovered = sorted(managed_state._MIGRATIONS_DIR.glob("[0-9][0-9][0-9]_*.sql"))
 
-    assert [path.name for path in discovered] == ["001_initial_schema.sql"]
+    assert [path.name for path in discovered] == [
+        "001_initial_schema.sql",
+        "002_account_sessions.sql",
+        "003_account_ownership.sql",
+        "004_desktop_codes.sql",
+        "005_live_snapshots.sql",
+    ]
+
+
+def test_account_schema_migrations_require_their_deployment_mode(monkeypatch, tmp_path):
+    monkeypatch.setenv("HUSH_SERVER_MODE", "cloud")
+    monkeypatch.delenv("HUSH_ACCOUNT_PREVIEW", raising=False)
+    monkeypatch.delenv("HUSH_ACCOUNT_MODE", raising=False)
+    monkeypatch.setattr(managed_state, "_MIGRATIONS_DIR", tmp_path)
+    versions = [
+        "001_initial_schema.sql", "002_account_sessions.sql",
+        "003_account_ownership.sql", "004_desktop_codes.sql",
+    ]
+    for version in versions:
+        (tmp_path / version).write_text("SELECT 1;", encoding="utf-8")
+    store = object.__new__(managed_state.ManagedState)
+    monkeypatch.setattr(store, "_verify_runtime_role", lambda _connection: None)
+    engine = create_engine("sqlite://")
+    store._engine = engine
+
+    def applied_versions():
+        with engine.connect() as connection:
+            return list(connection.execute(text("SELECT version FROM schema_migrations ORDER BY version")).scalars())
+
+    try:
+        with engine.connect() as connection:
+            connection.connection.create_function("pg_advisory_xact_lock", 1, lambda _key: None)
+        store.apply_migrations()
+        assert applied_versions() == versions[:1]
+        assert not store._ownership_migrated
+
+        monkeypatch.setenv("HUSH_ACCOUNT_PREVIEW", "1")
+        store.apply_migrations()
+        assert applied_versions() == versions[:2]
+        assert not store._ownership_migrated
+
+        monkeypatch.setenv("HUSH_ACCOUNT_MODE", "1")
+        store.apply_migrations()
+        assert applied_versions() == versions
+
+        monkeypatch.delenv("HUSH_ACCOUNT_MODE")
+        store.apply_migrations()
+        assert applied_versions() == versions
+        assert store._ownership_migrated
+    finally:
+        engine.dispose()
 
 
 def test_original_filename_is_display_only_and_sanitized():

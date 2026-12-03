@@ -25,6 +25,7 @@ DEFAULT_CONFIG = {
     "cloud": {
         "base_url": "",
         "token": "",
+        "account_mode": False,
         "client_id": "",
         "connect_timeout_seconds": 5,
         "final_timeout_seconds": 90,

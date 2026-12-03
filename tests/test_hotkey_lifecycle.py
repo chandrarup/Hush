@@ -56,6 +56,25 @@ def test_release_immediately_moves_native_hud_to_processing(monkeypatch):
     assert threads[0].started is True
 
 
+def test_cloud_final_is_available_in_desktop_dashboard(monkeypatch):
+    _, events = _install_state_spies(monkeypatch)
+    app_main._platform.text = SimpleNamespace(inject_text=Mock())
+    app_main._platform.notifications = SimpleNamespace(show_result=Mock())
+    monkeypatch.setattr(app_main, "_config", {})
+    monkeypatch.setattr(app_main._api, "_state", {})
+    session = SimpleNamespace(
+        finish=lambda: {"raw": "hi hello", "text": "Hi hello."},
+        latency_metrics={"first_partial_ms": 100, "release_to_final_ms": 200},
+    )
+    monkeypatch.setattr(app_main, "_cloud_session", session)
+
+    app_main._finish_cloud_session(session)
+
+    assert {"type": "final_transcript", "text": "Hi hello."} in events
+    assert app_main._api._state["last_desktop_transcript"] == "Hi hello."
+    app_main._platform.text.inject_text.assert_called_once_with("Hi hello.", preferred_method="auto")
+
+
 def test_stop_failure_aborts_session_and_clears_stuck_hud(monkeypatch):
     tray_states, events = _install_state_spies(monkeypatch)
     aborted = []
