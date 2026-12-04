@@ -182,6 +182,7 @@ def _cloud_settings() -> dict:
         "client_id": client_id,
         "connect_timeout": float(cloud.get("connect_timeout_seconds", 5)),
         "final_timeout": float(cloud.get("final_timeout_seconds", 90)),
+        "encoding": str(cloud.get("wire_encoding", "s16le")),
     }
 
 
@@ -190,14 +191,6 @@ _desktop_account = None
 
 def _uses_account_auth() -> bool:
     return _config.get("cloud", {}).get("account_mode") is True or os.getenv("HUSH_ACCOUNT_MODE") == "1"
-
-
-def _set_activity_state(state: str) -> None:
-    """Publish one consistent state to polling, live events, and the native HUD."""
-    updated_at = time.time() * 1000
-    _api.update_state(status=state, status_updated_at=updated_at)
-    _platform.tray.get_tray().set_state(state)
-    _api.push_event({"type": "status", "value": state, "updated_at": updated_at})
 
 
 def _set_activity_state(state: str) -> None:
@@ -224,6 +217,7 @@ def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
         connect_timeout=settings["connect_timeout"],
         final_timeout=settings["final_timeout"],
         on_partial_event=_api.push_event,
+        encoding=settings["encoding"],
     )
 
 

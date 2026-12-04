@@ -9,6 +9,9 @@ if ! gcloud iam service-accounts describe "$NODE_SA" --project="$PROJECT" >/dev/
 fi
 gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$NODE_SA" --role=roles/container.defaultNodeServiceAccount --condition=None --format=none
 gcloud artifacts repositories add-iam-policy-binding hush-containers --location="$REGION" --project="$PROJECT" --member="serviceAccount:$NODE_SA" --role=roles/artifactregistry.reader --format=none
+# Gemini Live ASR and cleanup authenticate as the pod's Workload Identity; no API keys.
+gcloud services enable aiplatform.googleapis.com --project="$PROJECT" --quiet
+gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:hush-runtime@${PROJECT}.iam.gserviceaccount.com" --role=roles/aiplatform.user --condition=None --format=none
 if ! gcloud compute networks subnets describe hush-subnet --region="$REGION" --project="$PROJECT" --format='value(secondaryIpRanges.rangeName)' | tr ';' '\n' | grep -qx hush-m5-pods; then
   gcloud compute networks subnets update hush-subnet --region="$REGION" --project="$PROJECT" --add-secondary-ranges=hush-m5-pods=10.30.0.0/16,hush-m5-services=10.31.0.0/20 --quiet
 fi

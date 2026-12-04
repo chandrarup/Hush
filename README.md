@@ -1,6 +1,17 @@
 # Hush
 
-Hush turns your voice into text. Hold a hotkey, speak, and release to insert the transcript into the active text field. A desktop client records audio; the cloud service transcribes it with Whisper.
+Hush turns your voice into text. Hold a hotkey, speak, and release to insert the transcript into the active text field. A desktop client records audio; the cloud service transcribes it with Whisper or Gemini Live.
+
+## Milestone 5 GKE deployment
+
+The current cloud release runs on GKE Autopilot behind trusted HTTPS at
+[hush.34.36.104.111.nip.io](https://hush.34.36.104.111.nip.io).
+Application replicas are intentionally paused between demonstrations to save
+compute charges. Follow the [operator instructions](infra/milestone5/README.md)
+to resume two replicas and check readiness before a demo. Durable Cloud SQL,
+Cloud Storage, and Secret Manager resources are retained.
+
+See the [deployment evidence and remaining submission work](deliverables/Milestone5/START_HERE.md).
 
 ## Features
 

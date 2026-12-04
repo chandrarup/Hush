@@ -47,8 +47,9 @@ except ImportError:
     _FASTAPI_OK = False
 
 from ..core import history as _history
-from ..core.cleaner import clean_transcript
+from ..core.cleaner import clean_transcript, clean_transcript_with_status
 from ..config import load_config
+from ..config.cloud_asr import cloud_asr_settings, normalize_cleanup_level
 from ..config.snippets import (
     SNIPPETS_PATH,
     add_snippet,
@@ -127,6 +128,8 @@ _WEB_AUDIO_MAX_BYTES = 10 * 1024 * 1024
 _WEB_AUDIO_MAX_SECONDS = 60
 _web_transcriber: Any | None = None
 _web_transcriber_init_lock = threading.Lock()
+_gemini_transcriber: Any | None = None
+_gemini_maintenance: asyncio.Task | None = None
 _web_transcribe_lock = threading.Lock()
 _cloud_work_slots = threading.BoundedSemaphore(2)
 _web_status_lock = threading.Lock()
@@ -137,8 +140,9 @@ _active_cloud_sessions: dict[str, dict[str, Any]] = {}
 _cloud_sessions_lock = threading.Lock()
 _CLOUD_PARTIAL_INTERVAL_SECONDS = 0.75
 _CLOUD_MIN_PARTIAL_SECONDS = 0.75
-_CLOUD_MAX_AUDIO_BYTES = _WEB_AUDIO_SAMPLE_RATE * _WEB_AUDIO_MAX_SECONDS * 4
+_CLOUD_MAX_AUDIO_SAMPLES = _WEB_AUDIO_SAMPLE_RATE * _WEB_AUDIO_MAX_SECONDS
 _CLOUD_MAX_CHUNK_BYTES = 256 * 1024
+_CLOUD_SAMPLE_WIDTHS = {"float32le": 4, "s16le": 2}
 
 
 class WebAudioError(ValueError):
@@ -216,13 +220,42 @@ def _transcribe_web_audio(audio: np.ndarray) -> str:
         return (transcriber.transcribe(trimmed, vocab=vocabulary) if vocabulary else transcriber.transcribe(trimmed)).strip()
 
 
+def _get_gemini_transcriber():
+    """One Live API client and connection pool per replica."""
+    global _gemini_transcriber
+    if _gemini_transcriber is None:
+        from ..core.transcriber import GeminiLiveTranscriber
+
+        settings = cloud_asr_settings()
+        _gemini_transcriber = GeminiLiveTranscriber(
+            settings.gemini_model, settings.project, settings.gemini_location,
+            prewarm=settings.gemini_prewarm,
+        )
+    return _gemini_transcriber
+
+
+def _warm_gemini_cleaner(model: str) -> None:
+    """Open the cleanup connection at startup; the first call otherwise pays ~2 s of TLS and auth."""
+    from ..core.cleaner import _call_gemini
+
+    try:
+        _call_gemini("ok", "Repeat the input.", model, 0.0, 8, 10.0)
+    except Exception as exc:
+        print(f"[api] Gemini cleanup warmup failed: {type(exc).__name__}")
+
+
+def _pcm16_from_float32(audio: np.ndarray) -> np.ndarray:
+    return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2")
+
+
 def _live_recording_wav(audio: np.ndarray) -> bytes:
     output = io.BytesIO()
     with wave.open(output, "wb") as recording:
         recording.setnchannels(1)
         recording.setsampwidth(2)
         recording.setframerate(_WEB_AUDIO_SAMPLE_RATE)
-        recording.writeframes((np.clip(audio, -1, 1) * 32767).astype("<i2").tobytes())
+        pcm16 = audio.astype("<i2") if audio.dtype == np.int16 else _pcm16_from_float32(audio)
+        recording.writeframes(pcm16.tobytes())
     return output.getvalue()
 
 
@@ -409,12 +442,8 @@ def _remove_cloud_session(session_id: str) -> None:
         _active_cloud_sessions.pop(session_id, None)
 
 
-def _clean_cloud_transcript(raw_text: str, cleanup_level: str, app_name: str | None) -> str:
-    """Run snippet expansion and cleanup using configuration stored on the VM."""
-    snippets = load_snippets()
-    if is_exact_shortcut(raw_text, snippets):
-        return expand_snippets(raw_text, snippets)
-
+def _cloud_cleanup_kwargs(cleanup_level: str, app_name: str | None) -> dict[str, Any]:
+    """Cleaner arguments from the settings stored on the VM or in Cloud SQL."""
     if managed_state_enabled():
         try:
             saved_settings = get_managed_state().get_settings()
@@ -433,22 +462,48 @@ def _clean_cloud_transcript(raw_text: str, cleanup_level: str, app_name: str | N
     level = cleanup_level if cleanup_level in _VALID_CLEANUP_LEVELS else llm_cfg.get(
         "cleanup_level", "light"
     )
-    return clean_transcript(
-        raw_text,
-        level=level,
-        docker_llm_url=llm_cfg.get(
+    asr_settings = cloud_asr_settings()
+    return {
+        "level": level,
+        "docker_llm_url": llm_cfg.get(
             "docker_llm_url", "http://localhost:12434/engines/llama.cpp/v1"
         ),
-        docker_llm_model=llm_cfg.get("docker_llm_model", ""),
-        ollama_model=llm_cfg.get("ollama_model", "llama3.2:3b"),
-        ollama_base_url=os.getenv(
+        "docker_llm_model": llm_cfg.get("docker_llm_model", ""),
+        "ollama_model": llm_cfg.get("ollama_model", "llama3.2:3b"),
+        "ollama_base_url": os.getenv(
             "HUSH_OLLAMA_BASE_URL",
             llm_cfg.get("ollama_base_url", "http://localhost:11434"),
         ),
-        temperature=llm_cfg.get("temperature", 0.1),
-        max_tokens=llm_cfg.get("max_tokens", 500),
-        app_context=app_name,
-    ).strip()
+        "temperature": llm_cfg.get("temperature", 0.1),
+        "max_tokens": llm_cfg.get("max_tokens", 500),
+        "app_context": app_name,
+        "provider": asr_settings.cleanup_provider,
+        "gemini_model": asr_settings.cleanup_model,
+        "timeout_s": asr_settings.cleanup_timeout_seconds,
+    }
+
+
+def _clean_cloud_transcript(raw_text: str, cleanup_level: str, app_name: str | None) -> str:
+    """Run snippet expansion and cleanup using configuration stored on the VM."""
+    snippets = load_snippets()
+    if is_exact_shortcut(raw_text, snippets):
+        return expand_snippets(raw_text, snippets)
+    return clean_transcript(raw_text, **_cloud_cleanup_kwargs(cleanup_level, app_name)).strip()
+
+
+def _tiered_cloud_cleanup(raw_text: str, cleanup_level: str, app_name: str | None) -> tuple[str, str]:
+    """Gemini backend tiers: none/light bypass, medium rule pass, high LLM with a deadline."""
+    snippets = load_snippets()
+    if is_exact_shortcut(raw_text, snippets):
+        return expand_snippets(raw_text, snippets), "snippet"
+    if cleanup_level in {"none", "light"}:
+        return raw_text.strip(), "bypass"
+    if cleanup_level == "medium":
+        from ..core.text_rules import rule_cleanup
+
+        return rule_cleanup(raw_text), "rules"
+    text, status = clean_transcript_with_status(raw_text, **_cloud_cleanup_kwargs(cleanup_level, app_name))
+    return text.strip(), status
 
 
 def register_hotkey_updater(updater: Callable[[str], bool]) -> None:
@@ -587,45 +642,9 @@ if _FASTAPI_OK:
                 record["error_class"] = error_class
             print(json.dumps(record, separators=(",", ":")), flush=True)
 
-    @app.middleware("http")
-    async def _log_http_request(request: Request, call_next):
-        """Write one safe, structured result for each HTTP request."""
-        started = time.monotonic()
-        request_id = uuid.uuid4().hex
-        status_code = 500
-        error_class = None
-        try:
-            response = await call_next(request)
-            status_code = response.status_code
-            response.headers["X-Request-ID"] = request_id
-            return response
-        except Exception as exc:
-            error_class = type(exc).__name__
-            raise
-        finally:
-            route = next(
-                (candidate.path for candidate in app.routes
-                 if candidate.matches(request.scope)[0] == Match.FULL),
-                "<unmatched>",
-            )
-            record = {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "severity": "ERROR" if status_code >= 500 else "INFO",
-                "event": "http_request",
-                "method": request.method,
-                "route": route,
-                "status_code": status_code,
-                "duration_ms": round((time.monotonic() - started) * 1000, 2),
-                "request_id": request_id,
-                "release_sha": os.getenv("HUSH_RELEASE_SHA", "unknown"),
-            }
-            if error_class:
-                record["error_class"] = error_class
-            print(json.dumps(record, separators=(",", ":")), flush=True)
-
     @app.on_event("startup")
     async def _startup():
-        global _event_loop, _managed_startup_error
+        global _event_loop, _managed_startup_error, _gemini_maintenance
         _managed_startup_error = None
         if _account_preview_enabled():
             if not managed_state_enabled():
@@ -648,7 +667,15 @@ if _FASTAPI_OK:
         if _account_mode():
             await asyncio.to_thread(get_managed_state().verify_account_isolation)
         if os.getenv("HUSH_WARM_MODEL") == "1":
+            # Whisper stays loaded with Gemini selected: it is the per-request fallback.
             await asyncio.to_thread(_get_web_transcriber)
+        asr_settings = cloud_asr_settings()
+        if asr_settings.backend == "gemini-live":
+            _gemini_maintenance = asyncio.create_task(
+                _get_gemini_transcriber().maintain(("SMART", "VERBATIM")))
+            if asr_settings.cleanup_provider == "gemini":
+                asyncio.get_running_loop().run_in_executor(None, _warm_gemini_cleaner, asr_settings.cleanup_model)
+        print(f"[api] Cloud ASR backend: {asr_settings.backend}")
         _event_loop = asyncio.get_running_loop()
         if _history_enabled:
             _history.init_db()
@@ -656,6 +683,10 @@ if _FASTAPI_OK:
 
     @app.on_event("shutdown")
     async def _shutdown():
+        if _gemini_maintenance is not None:
+            _gemini_maintenance.cancel()
+        if _gemini_transcriber is not None:
+            await _gemini_transcriber.close()
         if managed_state_enabled():
             await asyncio.to_thread(get_managed_state().close)
 
@@ -1043,6 +1074,8 @@ if _FASTAPI_OK:
         if not isinstance(data, dict):
             return JSONResponse({"error": "A settings object is required."}, status_code=400)
         allowed = {"cleanup_level", "hotkey", "asr_engine", "ollama_model"}
+        if isinstance(data.get("cleanup_level"), str):
+            data["cleanup_level"] = normalize_cleanup_level(data["cleanup_level"])
         if "cleanup_level" in data and data["cleanup_level"] not in _VALID_CLEANUP_LEVELS:
             return JSONResponse({"error": "Invalid cleanup level."}, status_code=400)
         if "asr_engine" in data and data["asr_engine"] not in _VALID_ASR_ENGINES:
@@ -1249,12 +1282,20 @@ if _FASTAPI_OK:
         client_id = "unknown"
         app_name: str | None = None
         cleanup_level = "light"
+        asr_settings = cloud_asr_settings()
+        use_gemini = asr_settings.backend == "gemini-live"
+        sample_width = 4
+        encoding = "float32le"
         audio_chunks: list[np.ndarray] = []
-        total_bytes = 0
+        total_samples = 0
         last_partial_at = 0.0
         last_partial_text = ""
         partial_task: asyncio.Task | None = None
         ready_snapshot: asyncio.Task | None = None
+        gemini_session = None
+        preview_pump: asyncio.Task | None = None
+        interim = {"text": ""}
+        interim_ready = asyncio.Event()
         session_registered = False
         final_sent = False
         from ..core.live_preview import TranscriptPreview
@@ -1279,9 +1320,10 @@ if _FASTAPI_OK:
                     # Dictation remains usable if the optional preview relay is unavailable.
                     print("[api] Could not share the live preview across replicas.")
 
-        async def emit_partial(text, end_sample):
+        async def emit_partial(text, end_sample, verify=True):
             nonlocal last_partial_text
-            await verify_session()
+            if verify:
+                await verify_session()
             if text and text != last_partial_text:
                 last_partial_text = text
                 metadata = preview_state.update(text, end_sample) if preview_state else {}
@@ -1303,6 +1345,22 @@ if _FASTAPI_OK:
             await emit_partial(text, audio.size)
             return text, audio.size
 
+        def on_interim(text):
+            interim["text"] = text
+            interim_ready.set()
+
+        async def pump_previews():
+            # Gemini interim results arrive faster than previews are useful; send the newest only.
+            # The receive loop re-verifies the account every 2 s, so previews skip that lookup.
+            while True:
+                await interim_ready.wait()
+                interim_ready.clear()
+                await emit_partial(interim["text"], total_samples, verify=False)
+
+        def whisper_audio() -> np.ndarray:
+            audio = np.concatenate(audio_chunks)
+            return audio.astype(np.float32) / 32768.0 if audio.dtype == np.int16 else audio
+
         try:
             try:
                 start_message = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=10))
@@ -1318,13 +1376,14 @@ if _FASTAPI_OK:
             context = start_message.get("context", {})
             client_id = str(start_message.get("client_id", "")).strip()[:128]
             app_name = str(context.get("app", "")).strip()[:200] if isinstance(context, dict) else ""
-            cleanup_level = str(start_message.get("cleanup_level", "light")).strip()
+            cleanup_level = normalize_cleanup_level(start_message.get("cleanup_level", "light"))
+            encoding = start_message.get("encoding")
             valid_start = (
                 start_message.get("type") == "start"
                 and client_id
                 and start_message.get("sample_rate") == _WEB_AUDIO_SAMPLE_RATE
                 and start_message.get("channels") == 1
-                and start_message.get("encoding") == "float32le"
+                and encoding in _CLOUD_SAMPLE_WIDTHS
                 and cleanup_level in _VALID_CLEANUP_LEVELS
             )
             if not valid_start:
@@ -1333,9 +1392,16 @@ if _FASTAPI_OK:
                     "message": "The cloud session settings are invalid.",
                 })
                 return
+            sample_width = _CLOUD_SAMPLE_WIDTHS[encoding]
             if owner:
                 saved = await asyncio.to_thread(get_managed_state().get_settings)
-                cleanup_level = saved.get("cleanup_level", "light")
+                cleanup_level = normalize_cleanup_level(saved.get("cleanup_level", "light"))
+                if cleanup_level not in _VALID_CLEANUP_LEVELS:
+                    cleanup_level = "light"
+            if use_gemini:
+                gemini_session = _get_gemini_transcriber().start(
+                    "VERBATIM" if cleanup_level == "none" else "SMART", on_interim)
+                preview_pump = asyncio.create_task(pump_previews())
             session_registered = True
             _set_cloud_session(
                 session_id,
@@ -1369,20 +1435,32 @@ if _FASTAPI_OK:
 
                 payload = message.get("bytes")
                 if payload is not None:
-                    if not payload or len(payload) % 4:
-                        raise WebAudioError("Audio chunks must contain float32 samples.")
+                    if not payload or len(payload) % sample_width:
+                        raise WebAudioError(f"Audio chunks must contain {encoding} samples.")
                     if len(payload) > _CLOUD_MAX_CHUNK_BYTES:
                         raise WebAudioError("An audio chunk exceeded the 256 KB limit.")
-                    total_bytes += len(payload)
-                    if total_bytes > _CLOUD_MAX_AUDIO_BYTES:
+                    total_samples += len(payload) // sample_width
+                    if total_samples > _CLOUD_MAX_AUDIO_SAMPLES:
                         raise WebAudioError("Live audio must be 60 seconds or shorter.")
-                    chunk = np.frombuffer(payload, dtype="<f4").copy()
-                    if not np.isfinite(chunk).all():
-                        raise WebAudioError("Audio chunks must contain finite samples.")
-                    chunk = np.clip(chunk, -1.0, 1.0)
+                    if sample_width == 2:
+                        chunk = np.frombuffer(payload, dtype="<i2").copy()
+                    else:
+                        chunk = np.frombuffer(payload, dtype="<f4").copy()
+                        if not np.isfinite(chunk).all():
+                            raise WebAudioError("Audio chunks must contain finite samples.")
+                        chunk = np.clip(chunk, -1.0, 1.0)
+                        if use_gemini:
+                            chunk = _pcm16_from_float32(chunk)
                     audio_chunks.append(chunk)
-                    seconds = total_bytes / 4 / _WEB_AUDIO_SAMPLE_RATE
+                    seconds = total_samples / _WEB_AUDIO_SAMPLE_RATE
                     _set_cloud_session(session_id, seconds=round(seconds, 1))
+                    if use_gemini:
+                        gemini_session.accept_chunk(chunk.tobytes())
+                        if preview_pump.done():
+                            preview_pump.result()  # Surface preview errors.
+                        continue
+                    if sample_width == 2:
+                        audio_chunks[-1] = chunk.astype(np.float32) / 32768.0
                     now = time.monotonic()
                     if partial_task is not None and partial_task.done():
                         partial_task.result()  # Surface errors without dropping the audio receiver.
@@ -1409,17 +1487,28 @@ if _FASTAPI_OK:
                 final_started = time.monotonic()
                 break
 
-            if not total_bytes:
+            if not total_samples:
                 raise WebAudioError("No microphone audio was received.")
 
             update_state(status="processing")
             _set_cloud_session(session_id, status="processing")
             push_event({"type": "status", "value": "processing"})
-            audio = np.concatenate(audio_chunks)
-            end_sample = total_bytes // 4
+            end_sample = total_samples
             asr_started = time.monotonic()
-            partial_result = await partial_task if partial_task is not None else None
-            raw_text = partial_result[0] if partial_result and partial_result[1] == end_sample else await asyncio.to_thread(_transcribe_web_audio, audio)
+            if use_gemini:
+                result = await gemini_session.finalize()
+                preview_pump.cancel()
+                raw_text = result.text
+                timings["asr_backend"] = "gemini-live"
+                timings["asr_status"] = result.status
+                timings.update({f"gemini_{key}": value for key, value in result.timings.items()})
+                if result.status in {"error", "timeout"} and not raw_text:
+                    print(f"[api] Gemini Live {result.status}; falling back to Whisper: {result.error}")
+                    timings["asr_backend"] = "whisper-fallback"
+                    raw_text = await asyncio.to_thread(_transcribe_web_audio, whisper_audio())
+            else:
+                partial_result = await partial_task if partial_task is not None else None
+                raw_text = partial_result[0] if partial_result and partial_result[1] == end_sample else await asyncio.to_thread(_transcribe_web_audio, whisper_audio())
             timings["final_asr_ms"] = round((time.monotonic() - asr_started) * 1000, 2)
             await verify_session()
             # Show the complete spoken words while cleanup and persistence finish.
@@ -1432,14 +1521,42 @@ if _FASTAPI_OK:
             clean_text = ""
             history_id = None
             history_status = None
+
+            async def save_history():
+                nonlocal history_id, history_status
+                history_started = time.monotonic()
+                try:
+                    history_id = await asyncio.to_thread(
+                        _history.save_entry, raw=raw_text,
+                        clean=clean_text,
+                        level=cleanup_level,
+                        app=app_name or None,
+                        client_id=client_id,
+                        status="final",
+                    )
+                    history_status = "saved"
+                except (ManagedStateError, SQLAlchemyError, OSError, sqlite3.Error):
+                    if not early_transcript and not use_gemini:
+                        raise
+                    history_status = "failed"
+                    print("[api] Could not save history for a completed transcript.")
+                await verify_session()
+                timings["history_ms"] = round((time.monotonic() - history_started) * 1000, 2)
+
             if raw_text:
                 cleanup_started = time.monotonic()
-                clean_text = await asyncio.to_thread(
-                    _clean_cloud_transcript, raw_text, cleanup_level, app_name or None,
-                )
+                if use_gemini:
+                    clean_text, timings["cleanup_status"] = await asyncio.to_thread(
+                        _tiered_cloud_cleanup, raw_text, cleanup_level, app_name or None,
+                    )
+                else:
+                    clean_text = await asyncio.to_thread(
+                        _clean_cloud_transcript, raw_text, cleanup_level, app_name or None,
+                    )
                 timings["cleanup_ms"] = round((time.monotonic() - cleanup_started) * 1000, 2)
+                timings["cleanup_level"] = cleanup_level
                 await verify_session()
-                if early_transcript and clean_text:
+                if early_transcript and clean_text and not use_gemini:
                     ready_event = {
                         "type": "transcript_ready",
                         "session_id": session_id,
@@ -1453,28 +1570,12 @@ if _FASTAPI_OK:
                     push_event(ready_event)
                     if owner:
                         ready_snapshot = asyncio.create_task(share_preview(ready_event))
-                history_started = time.monotonic()
-                try:
-                    history_id = await asyncio.to_thread(
-                        _history.save_entry, raw=raw_text,
-                        clean=clean_text,
-                        level=cleanup_level,
-                        app=app_name or None,
-                        client_id=client_id,
-                        status="final",
-                    )
-                    history_status = "saved"
-                except (ManagedStateError, SQLAlchemyError, OSError, sqlite3.Error):
+                if not use_gemini:
+                    await save_history()
                     if not early_transcript:
-                        raise
-                    history_status = "failed"
-                    print("[api] Could not save history for a completed transcript.")
-                await verify_session()
-                timings["history_ms"] = round((time.monotonic() - history_started) * 1000, 2)
-                if not early_transcript:
-                    entry = await asyncio.to_thread(_history.get_entry, history_id)
-                    if entry:
-                        push_event({"type": "new_entry", "entry": entry})
+                        entry = await asyncio.to_thread(_history.get_entry, history_id)
+                        if entry:
+                            push_event({"type": "new_entry", "entry": entry})
 
             _set_cloud_session(session_id, status="final", partial=clean_text)
             activity = _cloud_activity_status()
@@ -1491,7 +1592,9 @@ if _FASTAPI_OK:
             }
             if preview_state:
                 final_event.update(preview_state.finish())
-            if early_transcript and history_status:
+            if use_gemini and raw_text:
+                final_event["history_status"] = "pending"
+            elif early_transcript and history_status:
                 final_event["history_status"] = history_status
             if latency_metrics:
                 timings["audio_samples"] = end_sample
@@ -1503,13 +1606,27 @@ if _FASTAPI_OK:
             if ready_snapshot is not None:
                 await ready_snapshot  # Publish the terminal acknowledgment after the ready snapshot.
             await share_preview(final_event)
+            if use_gemini and raw_text:
+                # The text is already typed on the Mac; persistence follows off the critical path.
+                await save_history()
+                saved_event = {"type": "history_saved", "session_id": session_id,
+                               "history_id": history_id, "history_status": history_status,
+                               "history_ms": timings.get("history_ms")}
+                try:
+                    await websocket.send_json(saved_event)
+                except Exception:
+                    pass  # The desktop client closes after the final transcript.
+                if history_id is not None:
+                    entry = await asyncio.to_thread(_history.get_entry, history_id)
+                    if entry:
+                        push_event({"type": "new_entry", "entry": entry})
             # Archiving is still completed before releasing the work slot, but no
             # longer delays the text returned to the Mac or browser.
             if raw_text and owner and history_id is not None:
                 try:
                     managed = get_managed_state()
                     recording = await asyncio.to_thread(
-                        managed.store_upload, _live_recording_wav(audio), "Hush dictation.wav",
+                        managed.store_upload, _live_recording_wav(whisper_audio()), "Hush dictation.wav",
                     )
                     if await _resolve_account(provided_token, kind="desktop"):
                         await asyncio.to_thread(managed.complete_upload, recording["id"], history_id)
@@ -1542,6 +1659,10 @@ if _FASTAPI_OK:
             })
         finally:
             try:
+                if preview_pump is not None:
+                    preview_pump.cancel()
+                if gemini_session is not None:
+                    await gemini_session.close()
                 if ready_snapshot is not None:
                     await ready_snapshot
                 if partial_task is not None:

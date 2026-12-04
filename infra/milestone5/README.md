@@ -102,6 +102,21 @@ Capture real metrics, HPA events and Ready application Pods. Wait for normal
 scale-down to two before pausing. Do not count a terminating replacement or
 the load generator as proof that the HPA scaled the application.
 
+## Speech recognition backend
+
+`HUSH_ASR_BACKEND` in `hush-config` selects `gemini-live` (Gemini 3.5
+Transcribe Live, streamed per dictation) or `whisper` (faster-whisper
+tiny.en on the pod CPU). Gemini and Gemini Flash-Lite cleanup authenticate as
+the `hush-runtime` Workload Identity, which needs `roles/aiplatform.user`; no
+API key is stored anywhere. Whisper stays loaded in both modes and serves any
+dictation Gemini cannot finish.
+
+`./asr-backend.sh gemini-live us-central1-docker.pkg.dev/...@sha256:...`
+rolls a new image with Gemini enabled. `./asr-backend.sh whisper` is the
+rollback: it patches only the backend keys and restarts the pods, keeping the
+image. Desktop builds that send `s16le` audio need a server image that accepts
+it, so deploy the server before distributing a new desktop build.
+
 ## Recovery
 
 Rollback an application release with `kubectl -n hush rollout undo deployment

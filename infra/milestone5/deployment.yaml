@@ -36,7 +36,7 @@ spec:
               app: hush
       containers:
         - name: hush
-          image: us-central1-docker.pkg.dev/hush-milestone-2-20260922/hush-containers/hush@sha256:946ba2c9d177aeade0a8980db8559692abc9a0e42ba773054eca00c83c30650d
+          image: us-central1-docker.pkg.dev/hush-milestone-2-20260922/hush-containers/hush@sha256:75f25f10730caf3f27e19e2c73756e984ac963ad4f0179c9525a23cce7acd2c8
           args: ['uvicorn', 'voiceflow.web.api_server:app', '--host', '0.0.0.0', '--port', '57327', '--no-access-log', '--timeout-graceful-shutdown', '75']
           command: ['/app/.venv/bin/python', '-m']
           ports:
@@ -45,6 +45,16 @@ spec:
           envFrom:
             - configMapRef:
                 name: hush-config
+          env:
+            - name: HUSH_IDENTITY_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hush-identity
+                  key: api-key
+            - name: HUSH_EARLY_TRANSCRIPT
+              value: '1'
+            - name: HUSH_LATENCY_METRICS
+              value: '1'
           resources:
             requests:
               cpu: '1'

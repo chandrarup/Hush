@@ -1,0 +1,392 @@
+{
+  "short_open_settings": {
+    "file": "wav/short_open_settings.wav",
+    "reference": "Open settings.",
+    "seconds": 1.52,
+    "suite": "original",
+    "category": "short"
+  },
+  "short_send_now": {
+    "file": "wav/short_send_now.wav",
+    "reference": "Send it now.",
+    "seconds": 1.41,
+    "suite": "original",
+    "category": "short"
+  },
+  "short_two_seconds": {
+    "file": "wav/short_two_seconds.wav",
+    "reference": "Reply that I am running late.",
+    "seconds": 2.14,
+    "suite": "original",
+    "category": "short"
+  },
+  "filler_medium": {
+    "file": "wav/filler_medium.wav",
+    "reference": "Um, so, like, I think we should, uh, actually scratch that, send the report by 5 PM, you know, before the meeting.",
+    "seconds": 9.17,
+    "suite": "original",
+    "category": "medium",
+    "expected_clean": [
+      "I think we should send the report by 5 PM before the meeting.",
+      "Send the report by 5 PM before the meeting."
+    ],
+    "must_exclude": [
+      "um",
+      "uh",
+      "you know"
+    ]
+  },
+  "jargon_fast": {
+    "file": "wav/jargon_fast.wav",
+    "reference": "Deploy the Kubernetes HPA with 3 replicas, set the CPU request to 500 millicores, then run pytest on the FastAPI WebSocket endpoint and confirm the p95 latency stays under 200 milliseconds.",
+    "seconds": 11.01,
+    "suite": "original",
+    "category": "coding",
+    "keywords": [
+      "Kubernetes",
+      "HPA",
+      "pytest",
+      "FastAPI",
+      "WebSocket",
+      "p95",
+      "millicores"
+    ]
+  },
+  "long_dictation": {
+    "file": "wav/long_dictation.wav",
+    "reference": "This is a status update for the Hush cloud project. Over the last two weeks the team moved the transcription service onto Google Kubernetes Engine with two replicas behind an HTTPS load balancer. History, snippets, and settings now live in Cloud SQL, and recordings are stored in a private Cloud Storage bucket. The next milestone focuses on latency. We want the final text to appear in the active window within half a second after the hotkey is released, even for long dictation like this one. We are comparing streaming speech models that keep state between audio chunks, because re-decoding the whole recording every few hundred milliseconds gets slower as the recording grows. Please send feedback on the benchmark results by Friday so we can choose an architecture.",
+    "seconds": 44.21,
+    "suite": "original",
+    "category": "long"
+  },
+  "pauses_and_trailing_silence": {
+    "file": "wav/pauses_and_trailing_silence.wav",
+    "reference": "Please schedule the design review for Thursday. Invite the whole platform team.",
+    "seconds": 11.06,
+    "suite": "original",
+    "category": "pacing"
+  },
+  "accidental_tap_250ms": {
+    "file": "wav/accidental_tap_250ms.wav",
+    "reference": "",
+    "seconds": 0.25,
+    "suite": "original",
+    "category": "silence",
+    "expect_empty": true
+  },
+  "pure_silence_2s": {
+    "file": "wav/pure_silence_2s.wav",
+    "reference": "",
+    "seconds": 2.0,
+    "suite": "original",
+    "category": "silence",
+    "expect_empty": true
+  },
+  "noisy_low_snr": {
+    "file": "wav/noisy_low_snr.wav",
+    "reference": "Um, so, like, I think we should, uh, actually scratch that, send the report by 5 PM, you know, before the meeting.",
+    "seconds": 9.37,
+    "suite": "original",
+    "category": "noisy",
+    "snr_db": 5.0,
+    "expected_clean": [
+      "I think we should send the report by 5 PM before the meeting.",
+      "Send the report by 5 PM before the meeting."
+    ]
+  },
+  "back_to_back_1": {
+    "file": "wav/back_to_back_1.wav",
+    "reference": "Alpha report is ready.",
+    "seconds": 1.73,
+    "suite": "original",
+    "category": "burst",
+    "burst": "original_5",
+    "gap_ms": 200
+  },
+  "back_to_back_2": {
+    "file": "wav/back_to_back_2.wav",
+    "reference": "Book a table for two.",
+    "seconds": 1.67,
+    "suite": "original",
+    "category": "burst",
+    "burst": "original_5",
+    "gap_ms": 200
+  },
+  "back_to_back_3": {
+    "file": "wav/back_to_back_3.wav",
+    "reference": "Call the dentist tomorrow.",
+    "seconds": 1.87,
+    "suite": "original",
+    "category": "burst",
+    "burst": "original_5",
+    "gap_ms": 200
+  },
+  "back_to_back_4": {
+    "file": "wav/back_to_back_4.wav",
+    "reference": "Deploy version three point one.",
+    "seconds": 2.26,
+    "suite": "original",
+    "category": "burst",
+    "burst": "original_5",
+    "gap_ms": 200
+  },
+  "back_to_back_5": {
+    "file": "wav/back_to_back_5.wav",
+    "reference": "Email the quarterly numbers.",
+    "seconds": 2.02,
+    "suite": "original",
+    "category": "burst",
+    "burst": "original_5",
+    "gap_ms": 200
+  },
+  "heldout_coding_dictation": {
+    "file": "wav/heldout_coding_dictation.wav",
+    "reference": "Run pytest with the verbose flag, then open the FastAPI router and make the fetch handler async. Await the database call, rename the variable to userId in camel case, rename the function to get_user_profile in snake case, and run kubectl get pods in the hush namespace.",
+    "seconds": 17.75,
+    "suite": "heldout",
+    "category": "coding",
+    "keywords": [
+      "pytest",
+      "FastAPI",
+      "async",
+      "await",
+      "userId",
+      "get_user_profile",
+      "kubectl",
+      "namespace"
+    ]
+  },
+  "heldout_cli_flags": {
+    "file": "wav/heldout_cli_flags.wav",
+    "reference": "Type git commit dash m fix login bug, then run docker build dash t hush colon latest, and npm install dash dash save dev.",
+    "seconds": 9.28,
+    "suite": "heldout",
+    "category": "coding",
+    "keywords": [
+      "git commit",
+      "docker build",
+      "npm install"
+    ],
+    "entities": [
+      "(-m|dash m)\\b",
+      "(-t|dash t)\\b",
+      "(hush:latest|hush colon latest)",
+      "(--save-dev|dash dash save dev)"
+    ]
+  },
+  "heldout_numbers_currency": {
+    "file": "wav/heldout_numbers_currency.wav",
+    "reference": "The invoice total is $1,249.50, due on March 3rd, 2027. Conversion improved by 12.5 percent, and the refund of 80 euros was approved.",
+    "seconds": 13.59,
+    "suite": "heldout",
+    "category": "entities",
+    "entities": [
+      "1,?249\\.50|one thousand,? two hundred (and )?forty[- ]nine",
+      "march (3|third|3rd)",
+      "2027|twenty twenty[- ]seven",
+      "12\\.5 ?(%|percent)|twelve point five",
+      "(\u20ac ?80|80 euros?|eighty euros?)"
+    ]
+  },
+  "heldout_url_email": {
+    "file": "wav/heldout_url_email.wav",
+    "reference": "Email the draft to priya dot shah at example dot com and link the docs at hush dash app dot dev slash setup.",
+    "seconds": 7.19,
+    "suite": "heldout",
+    "category": "entities",
+    "entities": [
+      "priya\\.shah@example\\.com|priya dot shah at example dot com",
+      "hush-app\\.dev/setup|hush dash app dot dev slash setup"
+    ]
+  },
+  "heldout_ramble_corrections": {
+    "file": "wav/heldout_ramble_corrections.wav",
+    "reference": "Okay, so for the launch plan, um, we start on Monday with the internal beta. Actually no, make that Tuesday, because the infrastructure review is on Monday. Then on Wednesday we open it up to the design partners, maybe twenty of them. Scratch that, fifteen of them, so support can keep up. Uh, pricing stays at nine dollars a month for now, and, you know, we will revisit it after the survey. The marketing site needs new screenshots, the onboarding video, and a short FAQ. Oh, and the press email goes out on Thursday morning, sorry, I mean Thursday afternoon, after the partners have had a day with it. Let's keep the status meeting at nine thirty every day that week, and if anything breaks, we roll back first and investigate second.",
+    "seconds": 49.08,
+    "suite": "heldout",
+    "category": "long",
+    "expected_clean": "For the launch plan, we start on Tuesday with the internal beta, because the infrastructure review is on Monday. Then on Wednesday we open it up to the design partners, fifteen of them, so support can keep up. Pricing stays at nine dollars a month for now, and we will revisit it after the survey. The marketing site needs new screenshots, the onboarding video, and a short FAQ. The press email goes out on Thursday afternoon, after the partners have had a day with it. Let's keep the status meeting at nine thirty every day that week, and if anything breaks, we roll back first and investigate second.",
+    "must_include": [
+      "tuesday",
+      "fifteen",
+      "thursday afternoon"
+    ],
+    "must_exclude": [
+      "twenty of them",
+      "thursday morning",
+      "um",
+      "uh",
+      "you know"
+    ]
+  },
+  "heldout_fast_200wpm": {
+    "file": "wav/heldout_fast_200wpm.wav",
+    "reference": "We need to ship the hotfix tonight so move the database migration to the end of the release, double check the feature flags, and ping me as soon as the canary looks healthy.",
+    "seconds": 9.17,
+    "suite": "heldout",
+    "category": "medium",
+    "wpm": 230
+  },
+  "heldout_mid_sentence_pauses": {
+    "file": "wav/heldout_mid_sentence_pauses.wav",
+    "reference": "When you get a chance, please review the pull request and merge it before lunch.",
+    "seconds": 9.18,
+    "suite": "heldout",
+    "category": "pacing"
+  },
+  "heldout_quiet_mic": {
+    "file": "wav/heldout_quiet_mic.wav",
+    "reference": "Can you turn down the notifications for the next hour.",
+    "seconds": 4.01,
+    "suite": "heldout",
+    "category": "quiet",
+    "gain_db": -28
+  },
+  "heldout_noisy_chatter_fan": {
+    "file": "wav/heldout_noisy_chatter_fan.wav",
+    "reference": "Please move the stand up to ten thirty and share the agenda in the channel.",
+    "seconds": 5.51,
+    "suite": "heldout",
+    "category": "noisy",
+    "snr_db": 3.0
+  },
+  "heldout_cmd_commit_changes": {
+    "file": "wav/heldout_cmd_commit_changes.wav",
+    "reference": "Commit changes.",
+    "seconds": 1.69,
+    "suite": "heldout",
+    "category": "short"
+  },
+  "heldout_cmd_run_tests": {
+    "file": "wav/heldout_cmd_run_tests.wav",
+    "reference": "Run tests.",
+    "seconds": 1.5,
+    "suite": "heldout",
+    "category": "short"
+  },
+  "heldout_cmd_scroll_down": {
+    "file": "wav/heldout_cmd_scroll_down.wav",
+    "reference": "Scroll down.",
+    "seconds": 1.36,
+    "suite": "heldout",
+    "category": "short"
+  },
+  "heldout_burst_01": {
+    "file": "wav/heldout_burst_01.wav",
+    "reference": "Open the terminal.",
+    "seconds": 1.55,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_02": {
+    "file": "wav/heldout_burst_02.wav",
+    "reference": "Save the file.",
+    "seconds": 1.5,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_03": {
+    "file": "wav/heldout_burst_03.wav",
+    "reference": "Run the build.",
+    "seconds": 1.26,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_04": {
+    "file": "wav/heldout_burst_04.wav",
+    "reference": "Close this tab.",
+    "seconds": 1.44,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_05": {
+    "file": "wav/heldout_burst_05.wav",
+    "reference": "Undo that.",
+    "seconds": 1.3,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_06": {
+    "file": "wav/heldout_burst_06.wav",
+    "reference": "Go to line forty.",
+    "seconds": 1.38,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_07": {
+    "file": "wav/heldout_burst_07.wav",
+    "reference": "Mute notifications.",
+    "seconds": 1.56,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_08": {
+    "file": "wav/heldout_burst_08.wav",
+    "reference": "Search for invoices.",
+    "seconds": 1.99,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_09": {
+    "file": "wav/heldout_burst_09.wav",
+    "reference": "Start a timer.",
+    "seconds": 1.67,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_burst_10": {
+    "file": "wav/heldout_burst_10.wav",
+    "reference": "Lock the screen.",
+    "seconds": 1.52,
+    "suite": "heldout",
+    "category": "burst",
+    "burst": "heldout_10",
+    "gap_ms": 200
+  },
+  "heldout_tap_150ms": {
+    "file": "wav/heldout_tap_150ms.wav",
+    "reference": "",
+    "seconds": 0.15,
+    "suite": "heldout",
+    "category": "silence",
+    "expect_empty": true
+  },
+  "heldout_fan_silence_2s": {
+    "file": "wav/heldout_fan_silence_2s.wav",
+    "reference": "",
+    "seconds": 2.0,
+    "suite": "heldout",
+    "category": "silence",
+    "expect_empty": true
+  },
+  "heldout_list_dictation": {
+    "file": "wav/heldout_list_dictation.wav",
+    "reference": "My priorities for today. First, finish the API docs. Second, review Sam's pull request. Third, book the venue for Friday.",
+    "seconds": 12.36,
+    "suite": "heldout",
+    "category": "list",
+    "list_items": [
+      "finish the api docs",
+      "review sam's pull request",
+      "book the venue for friday"
+    ]
+  }
+}

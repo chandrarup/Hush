@@ -35,6 +35,8 @@ dependencies = [
     "google-cloud-secret-manager>=2.24.0,<3.0.0",
     "google-cloud-storage>=3.4.0,<4.0.0",
     "sqlalchemy>=2.0.43,<3.0.0",
+    # Gemini Live streaming ASR and cleanup; cloud server only, via ADC.
+    "google-genai>=1.50.0,<4.0.0",
 
     # Native macOS text injection; ignored on other operating systems.
     "pyobjc-framework-AVFoundation>=10.0; sys_platform == 'darwin'",
