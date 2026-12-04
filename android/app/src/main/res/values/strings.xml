@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bubble_label">Hush button</string>
+    <string name="bubble_summary">A talk button on your keyboard.</string>
+    <string name="bubble_description">Hush uses this only to show its talk button on your keyboard and to put the text you dictate into the field you are typing in. It looks at the screen only to find the keyboard and that field. It does not record or send what is on your screen or what you type. The microphone is on only from your tap to start until your tap to stop.</string>
+</resources>
