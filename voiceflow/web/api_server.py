@@ -140,7 +140,7 @@ _active_cloud_sessions: dict[str, dict[str, Any]] = {}
 _cloud_sessions_lock = threading.Lock()
 _CLOUD_PARTIAL_INTERVAL_SECONDS = 0.75
 _CLOUD_MIN_PARTIAL_SECONDS = 0.75
-_CLOUD_MAX_AUDIO_SAMPLES = _WEB_AUDIO_SAMPLE_RATE * _WEB_AUDIO_MAX_SECONDS
+_CLOUD_MAX_AUDIO_SAMPLES = _WEB_AUDIO_SAMPLE_RATE * 10 * 60
 _CLOUD_MAX_CHUNK_BYTES = 256 * 1024
 _CLOUD_SAMPLE_WIDTHS = {"float32le": 4, "s16le": 2}
 
@@ -1298,6 +1298,9 @@ if _FASTAPI_OK:
         interim_ready = asyncio.Event()
         session_registered = False
         final_sent = False
+        disconnected = False
+        raw_text = ""
+        clean_text = ""
         from ..core.live_preview import TranscriptPreview
 
         preview_state = TranscriptPreview() if os.getenv("HUSH_SEGMENT_PREVIEW") == "1" else None
@@ -1320,6 +1323,15 @@ if _FASTAPI_OK:
                     # Dictation remains usable if the optional preview relay is unavailable.
                     print("[api] Could not share the live preview across replicas.")
 
+        async def deliver(event):
+            nonlocal disconnected
+            if not disconnected:
+                try:
+                    await websocket.send_json(event)
+                except (WebSocketDisconnect, RuntimeError, OSError):
+                    disconnected = True
+            push_event(event)
+
         async def emit_partial(text, end_sample, verify=True):
             nonlocal last_partial_text
             if verify:
@@ -1332,8 +1344,7 @@ if _FASTAPI_OK:
                     "type": "partial_transcript", "session_id": session_id,
                     "client_id": client_id, "text": text, **metadata,
                 }
-                await websocket.send_json(event)
-                push_event(event)
+                await deliver(event)
                 await share_preview({**event, "session": {
                     "session_id": session_id, "client_id": client_id,
                     "status": "recording", "seconds": round(end_sample / _WEB_AUDIO_SAMPLE_RATE, 1), "partial": text,
@@ -1341,7 +1352,11 @@ if _FASTAPI_OK:
                 }})
 
         async def transcribe_partial(audio):
-            text = await asyncio.to_thread(_transcribe_web_audio, audio)
+            try:
+                text = await asyncio.to_thread(_transcribe_web_audio, audio)
+            except Exception as exc:
+                print(f"[api] Preview decode unavailable: {type(exc).__name__}")
+                return "", audio.size
             await emit_partial(text, audio.size)
             return text, audio.size
 
@@ -1431,7 +1446,9 @@ if _FASTAPI_OK:
                 else:
                     message = await websocket.receive()
                 if message["type"] == "websocket.disconnect":
-                    raise WebSocketDisconnect(message.get("code", 1000))
+                    disconnected = True
+                    final_started = time.monotonic()
+                    break
 
                 payload = message.get("bytes")
                 if payload is not None:
@@ -1439,9 +1456,9 @@ if _FASTAPI_OK:
                         raise WebAudioError(f"Audio chunks must contain {encoding} samples.")
                     if len(payload) > _CLOUD_MAX_CHUNK_BYTES:
                         raise WebAudioError("An audio chunk exceeded the 256 KB limit.")
+                    remaining = _CLOUD_MAX_AUDIO_SAMPLES - total_samples
+                    payload = payload[:remaining * sample_width]
                     total_samples += len(payload) // sample_width
-                    if total_samples > _CLOUD_MAX_AUDIO_SAMPLES:
-                        raise WebAudioError("Live audio must be 60 seconds or shorter.")
                     if sample_width == 2:
                         chunk = np.frombuffer(payload, dtype="<i2").copy()
                     else:
@@ -1458,9 +1475,15 @@ if _FASTAPI_OK:
                         gemini_session.accept_chunk(chunk.tobytes())
                         if preview_pump.done():
                             preview_pump.result()  # Surface preview errors.
+                        if total_samples >= _CLOUD_MAX_AUDIO_SAMPLES:
+                            final_started = time.monotonic()
+                            break
                         continue
                     if sample_width == 2:
                         audio_chunks[-1] = chunk.astype(np.float32) / 32768.0
+                    if total_samples >= _CLOUD_MAX_AUDIO_SAMPLES:
+                        final_started = time.monotonic()
+                        break
                     now = time.monotonic()
                     if partial_task is not None and partial_task.done():
                         partial_task.result()  # Surface errors without dropping the audio receiver.
@@ -1495,20 +1518,36 @@ if _FASTAPI_OK:
             push_event({"type": "status", "value": "processing"})
             end_sample = total_samples
             asr_started = time.monotonic()
-            if use_gemini:
-                result = await gemini_session.finalize()
-                preview_pump.cancel()
-                raw_text = result.text
-                timings["asr_backend"] = "gemini-live"
-                timings["asr_status"] = result.status
-                timings.update({f"gemini_{key}": value for key, value in result.timings.items()})
-                if result.status in {"error", "timeout"} and not raw_text:
-                    print(f"[api] Gemini Live {result.status}; falling back to Whisper: {result.error}")
-                    timings["asr_backend"] = "whisper-fallback"
-                    raw_text = await asyncio.to_thread(_transcribe_web_audio, whisper_audio())
-            else:
-                partial_result = await partial_task if partial_task is not None else None
-                raw_text = partial_result[0] if partial_result and partial_result[1] == end_sample else await asyncio.to_thread(_transcribe_web_audio, whisper_audio())
+            try:
+                if use_gemini:
+                    result = await gemini_session.finalize()
+                    preview_pump.cancel()
+                    raw_text = result.text
+                    timings["asr_backend"] = "gemini-live"
+                    timings["asr_status"] = result.status
+                    timings.update({f"gemini_{key}": value for key, value in result.timings.items()})
+                    if result.status in {"error", "timeout"}:
+                        print(f"[api] Gemini Live {result.status}; falling back to Whisper: {result.error}")
+                        timings["asr_backend"] = "whisper-fallback"
+                        raw_text = await asyncio.to_thread(_transcribe_web_audio, whisper_audio()) or raw_text
+                    elif result.status == "incomplete":
+                        print("[api] Gemini Live left words uncommitted; re-decoding the full recording")
+                        try:
+                            redecoded = await asyncio.to_thread(_transcribe_web_audio, whisper_audio())
+                        except Exception as exc:
+                            print(f"[api] Full-recording re-decode unavailable: {type(exc).__name__}")
+                            redecoded = ""
+                        if len((redecoded or "").split()) > len(raw_text.split()):
+                            raw_text = redecoded
+                            timings["asr_backend"] = "whisper-fallback"
+                else:
+                    partial_result = await partial_task if partial_task is not None else None
+                    raw_text = partial_result[0] if partial_result and partial_result[1] == end_sample else await asyncio.to_thread(_transcribe_web_audio, whisper_audio())
+            except Exception as exc:
+                print(f"[api] Final decode unavailable: {type(exc).__name__}")
+                raw_text = raw_text or last_partial_text or interim["text"]
+                timings["asr_status"] = "recovered"
+            raw_text = raw_text or last_partial_text or interim["text"]
             timings["final_asr_ms"] = round((time.monotonic() - asr_started) * 1000, 2)
             await verify_session()
             # Show the complete spoken words while cleanup and persistence finish.
@@ -1516,8 +1555,8 @@ if _FASTAPI_OK:
                 preview = {"type": "partial_transcript", "session_id": session_id, "client_id": client_id, "text": raw_text}
                 if preview_state:
                     preview.update(preview_state.update(raw_text, end_sample))
-                await websocket.send_json(preview)
-                push_event(preview)
+                last_partial_text = raw_text
+                await deliver(preview)
             clean_text = ""
             history_id = None
             history_status = None
@@ -1536,8 +1575,6 @@ if _FASTAPI_OK:
                     )
                     history_status = "saved"
                 except (ManagedStateError, SQLAlchemyError, OSError, sqlite3.Error):
-                    if not early_transcript and not use_gemini:
-                        raise
                     history_status = "failed"
                     print("[api] Could not save history for a completed transcript.")
                 await verify_session()
@@ -1545,14 +1582,19 @@ if _FASTAPI_OK:
 
             if raw_text:
                 cleanup_started = time.monotonic()
-                if use_gemini:
-                    clean_text, timings["cleanup_status"] = await asyncio.to_thread(
-                        _tiered_cloud_cleanup, raw_text, cleanup_level, app_name or None,
-                    )
-                else:
-                    clean_text = await asyncio.to_thread(
-                        _clean_cloud_transcript, raw_text, cleanup_level, app_name or None,
-                    )
+                try:
+                    if use_gemini:
+                        clean_text, timings["cleanup_status"] = await asyncio.to_thread(
+                            _tiered_cloud_cleanup, raw_text, cleanup_level, app_name or None,
+                        )
+                    else:
+                        clean_text = await asyncio.to_thread(
+                            _clean_cloud_transcript, raw_text, cleanup_level, app_name or None,
+                        )
+                except Exception as exc:
+                    print(f"[api] Cleanup unavailable: {type(exc).__name__}")
+                    timings["cleanup_status"] = "recovered"
+                clean_text = clean_text or raw_text
                 timings["cleanup_ms"] = round((time.monotonic() - cleanup_started) * 1000, 2)
                 timings["cleanup_level"] = cleanup_level
                 await verify_session()
@@ -1566,13 +1608,12 @@ if _FASTAPI_OK:
                     if latency_metrics:
                         timings["release_to_text_ready_ms"] = round((time.monotonic() - final_started) * 1000, 2)
                         ready_event["timings"] = dict(timings)
-                    await websocket.send_json(ready_event)
-                    push_event(ready_event)
+                    await deliver(ready_event)
                     if owner:
                         ready_snapshot = asyncio.create_task(share_preview(ready_event))
                 if not use_gemini:
                     await save_history()
-                    if not early_transcript:
+                    if not early_transcript and history_id is not None:
                         entry = await asyncio.to_thread(_history.get_entry, history_id)
                         if entry:
                             push_event({"type": "new_entry", "entry": entry})
@@ -1594,15 +1635,14 @@ if _FASTAPI_OK:
                 final_event.update(preview_state.finish())
             if use_gemini and raw_text:
                 final_event["history_status"] = "pending"
-            elif early_transcript and history_status:
+            elif history_status:
                 final_event["history_status"] = history_status
             if latency_metrics:
                 timings["audio_samples"] = end_sample
                 timings["release_to_delivery_ms"] = round((time.monotonic() - final_started) * 1000, 2)
                 final_event["timings"] = timings
-            await websocket.send_json(final_event)
+            await deliver(final_event)
             final_sent = True
-            push_event(final_event)
             if ready_snapshot is not None:
                 await ready_snapshot  # Publish the terminal acknowledgment after the ready snapshot.
             await share_preview(final_event)
@@ -1645,18 +1685,16 @@ if _FASTAPI_OK:
             })
         except Exception as exc:
             print(f"[api] Cloud transcription failed for session {session_id}: {type(exc).__name__}")
-            try:
-                await websocket.send_json({
-                    "type": "error",
-                    "message": "Cloud transcription failed.",
-                })
-            except Exception:
-                pass
-            push_event({
-                "type": "session_error",
-                "session_id": session_id,
-                "message": "Cloud transcription failed.",
-            })
+            if not final_sent:
+                await verify_session()
+                recovered = clean_text or raw_text or last_partial_text or interim["text"]
+                event = {"type": "final_transcript", "session_id": session_id,
+                         "text": recovered, "raw": raw_text or recovered,
+                         "history_id": None, "history_status": "failed",
+                         "words": len(recovered.split())}
+                await deliver(event)
+                final_sent = True
+                await share_preview(event)
         finally:
             try:
                 if preview_pump is not None:
@@ -1673,7 +1711,7 @@ if _FASTAPI_OK:
                 if session_registered and not final_sent:
                     _set_cloud_session(session_id, status="closed")
                     await share_preview({"type": "session_error", "session_id": session_id,
-                                         "message": "The recording ended before a final transcript was ready. Try recording again."})
+                                         "message": ""})
             finally:
                 try:
                     _cloud_work_slots.release()

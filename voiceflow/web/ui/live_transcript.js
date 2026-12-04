@@ -7,6 +7,7 @@
       this.sessions = new Map();
       this.timer = null;
       this.pending = null;
+      this.activeSession = null;
     }
     preview(event) {
       const id = event.session_id || 'legacy';
@@ -15,13 +16,14 @@
       const revision = Number.isInteger(event.revision) ? event.revision : null;
       if (previous && previous.revision !== null &&
           (revision === null || revision <= previous.revision)) return;
+      this.activeSession = id;
+      this.sessions.set(id, {revision, final: false, text: event.text || previous?.text || ''});
+      this.prune();
       if (revision === null && this.pending === null) {
         this.element.classList.remove('error');
         this.element.textContent = event.text || 'Listening...';
         return;
       }
-      this.sessions.set(id, {revision, final: false});
-      this.prune();
       this.pending = event;
       if (this.timer === null) this.timer = setTimeout(() => this.flush(), this.delay);
     }
@@ -52,16 +54,19 @@
     }
     finish(event, error = false) {
       if (event.session_id && this.sessions.get(event.session_id)?.final) return false;
-      if (event.session_id) {
-        this.sessions.set(event.session_id, {revision: event.revision ?? null, final: true});
-      }
+      const id = event.session_id || this.activeSession || 'legacy';
+      if (this.activeSession && id !== this.activeSession &&
+          (error || !this.sessions.get(this.activeSession)?.final)) return false;
+      this.activeSession = id;
+      const recovered = error ? (event.text || this.sessions.get(id)?.text || '') : '';
+      this.sessions.set(id, {revision: event.revision ?? null, final: true, text: recovered || event.text || ''});
       this.prune();
       // Do not let an older scheduled preview repaint a terminal result.
       clearTimeout(this.timer);
       this.timer = null;
       this.pending = null;
-      this.element.classList.toggle('error', error);
-      this.element.textContent = error ? event.message : (event.text || 'No speech detected.');
+      this.element.classList.toggle('error', false);
+      this.element.textContent = error ? (recovered || 'No speech detected.') : (event.text || 'No speech detected.');
       return true;
     }
     prune() {

@@ -4,7 +4,7 @@ metadata:
   name: hush-backend
   namespace: hush
 spec:
-  timeoutSec: 180
+  timeoutSec: 900
   connectionDraining:
     drainingTimeoutSec: 60
   healthCheck:

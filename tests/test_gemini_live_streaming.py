@@ -398,3 +398,170 @@ def test_gemini_error_falls_back_to_whisper(stream, monkeypatch):
             final, _ = _until(websocket, "final_transcript")
     assert final["raw"] == "fallback text"
     assert whisper[0].dtype == np.float32 and whisper[0].size == 16000
+
+
+def test_pause_closed_connection_replays_audio_after_interim_without_duplicate_words():
+    client = FakeLiveClient(['long context', 'Long context, then continue speaking.'])
+
+    async def scenario():
+        transcriber = _transcriber(client)
+        previews = []
+        turn = transcriber.start('VERBATIM', previews.append)
+        turn.accept_chunk(to_pcm16(_speech(1)))
+        for _ in range(100):
+            if previews:
+                break
+            await asyncio.sleep(0.001)
+        assert previews, 'Speech before the pause must be recognized first'
+        dead = client.sessions[0]
+
+        async def closed(**kwargs):
+            raise ConnectionError('session closed during a pause')
+
+        dead.send_realtime_input = closed
+        turn.accept_chunk(to_pcm16(np.zeros(16000, dtype=np.float32)))
+        turn.accept_chunk(to_pcm16(_speech(1)))
+        result = await turn.finalize()
+        await transcriber.close()
+        return result
+
+    result = asyncio.run(scenario())
+    assert result.status == 'ok'
+    assert result.text == 'Long context, then continue speaking.'
+    assert client.sessions[1].audio_bytes == 96000
+
+
+def test_gemini_partial_failure_redecodes_whole_recording(stream, monkeypatch):
+    from voiceflow.core.transcriber import GeminiLiveResult
+    monkeypatch.setenv('HUSH_ASR_BACKEND', 'gemini-live')
+    monkeypatch.setattr(api_server, 'load_snippets', lambda: {})
+
+    class Interrupted:
+        def accept_chunk(self, chunk):
+            pass
+
+        async def finalize(self):
+            return GeminiLiveResult('long context', 'error', {}, 'connection closed')
+
+        async def close(self):
+            pass
+
+    fake = SimpleNamespace(start=lambda *args: Interrupted(), maintain=lambda *args: asyncio.sleep(1000),
+                           close=lambda: asyncio.sleep(0))
+    monkeypatch.setattr(api_server, '_gemini_transcriber', fake)
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda _: 'long context then more words')
+    with TestClient(api_server.app, base_url='http://test') as http:
+        with http.websocket_connect('/ws/transcribe', headers=stream['headers']) as socket:
+            _start(socket)
+            socket.send_bytes(to_pcm16(_speech(1)))
+            socket.send_json({'type': 'end_of_audio'})
+            final, _ = _until(socket, 'final_transcript')
+    assert final['text'] == 'long context then more words'
+
+
+class ScriptedLiveClient(FakeLiveClient):
+    """Plays a fixed interim while audio streams, then the scripted finals on release."""
+
+    def __init__(self, interim, finals):
+        super().__init__([])
+        self.interim, self.finals = interim, finals
+
+    def _connect(self, model, config):
+        client = self
+
+        class Session(FakeLiveSession):
+            async def send_realtime_input(self, **kwargs):
+                kind = next(iter(kwargs))
+                if kind == "audio" and not self.audio_bytes:
+                    self.inbox.put_nowait(_message(interim=client.interim))
+                if kind == "audio":
+                    self.audio_bytes += len(kwargs["audio"].data)
+                elif kind == "activity_end":
+                    for text in client.finals:
+                        self.inbox.put_nowait(_message(final=text))
+                    self.inbox.put_nowait(_message(complete=True))
+                    self.inbox.put_nowait(_message(activity="ACTIVITY_END"))
+
+        class Manager:
+            async def __aenter__(self):
+                session = Session("", client)
+                client.sessions.append(session)
+                return session
+
+            async def __aexit__(self, *args):
+                return False
+
+        return Manager()
+
+
+PAUSE_INTERIM = "This is long context." + " " * 80 + "After that pause, keep the words I already said"
+
+
+def _scripted_turn(finals, mode="SMART"):
+    client = ScriptedLiveClient(PAUSE_INTERIM, finals)
+    transcriber = _transcriber(client)
+    transcriber.LATE_FINAL_GRACE_S = 0.05
+
+    async def scenario():
+        previews = []
+        turn = transcriber.start(mode, previews.append)
+        turn.accept_chunk(to_pcm16(_speech(1)))
+        for _ in range(100):
+            if previews:
+                break
+            await asyncio.sleep(0.001)
+        result = await turn.finalize()
+        await transcriber.close()
+        return result, previews
+
+    return asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["SMART", "VERBATIM"])
+def test_first_segment_final_after_pause_keeps_later_words(mode):
+    result, previews = _scripted_turn(["This is long context."], mode)
+    assert result.text == "This is long context. After that pause, keep the words I already said"
+    assert result.status == "incomplete"
+    assert all("  " not in preview for preview in previews)
+
+
+def test_segment_finals_after_pause_are_joined_in_smart_mode():
+    result, _ = _scripted_turn(["This is long context.", "After that pause, keep the words I already said."])
+    assert result.text == "This is long context. After that pause, keep the words I already said."
+    assert result.status == "ok"
+
+
+def test_smart_full_turn_rewrite_replaces_earlier_segment():
+    result, _ = _scripted_turn(["This is long context.", "This is long context, after that pause keep the words I already said."])
+    assert result.text == "This is long context, after that pause keep the words I already said."
+    assert result.status == "ok"
+
+
+def test_incomplete_gemini_turn_uses_longer_full_recording_decode(stream, monkeypatch):
+    from voiceflow.core.transcriber import GeminiLiveResult
+    monkeypatch.setenv("HUSH_ASR_BACKEND", "gemini-live")
+    monkeypatch.setenv("HUSH_LATENCY_METRICS", "1")
+    monkeypatch.setattr(api_server, "load_snippets", lambda: {})
+
+    class Incomplete:
+        def accept_chunk(self, chunk):
+            pass
+
+        async def finalize(self):
+            return GeminiLiveResult("long context after that", "incomplete", {})
+
+        async def close(self):
+            pass
+
+    fake = SimpleNamespace(start=lambda *args: Incomplete(), maintain=lambda *args: asyncio.sleep(1000),
+                           close=lambda: asyncio.sleep(0))
+    monkeypatch.setattr(api_server, "_gemini_transcriber", fake)
+    monkeypatch.setattr(api_server, "_transcribe_web_audio", lambda _: "long context after that pause continue recording")
+    with TestClient(api_server.app, base_url="http://test") as http:
+        with http.websocket_connect("/ws/transcribe", headers=stream["headers"]) as socket:
+            _start(socket, level="off")
+            socket.send_bytes(to_pcm16(_speech(1)))
+            socket.send_json({"type": "end_of_audio"})
+            final, _ = _until(socket, "final_transcript")
+    assert final["raw"] == "long context after that pause continue recording"
+    assert final["timings"]["asr_status"] == "incomplete"
