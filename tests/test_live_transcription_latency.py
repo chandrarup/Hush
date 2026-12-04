@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from voiceflow.web import api_server
 
@@ -25,6 +26,7 @@ def stream(monkeypatch):
 def start(websocket):
     websocket.send_json({'type': 'start', 'client_id': 'latency-test', 'sample_rate': 16000,
                          'channels': 1, 'encoding': 'float32le', 'cleanup_level': 'light'})
+    assert websocket.receive_json()['type'] == 'standby_ready'
     assert websocket.receive_json()['type'] == 'session_started'
 
 
@@ -334,3 +336,54 @@ def test_disconnected_socket_still_delivers_transcript_to_account_dashboard(stre
     final = next(event for event in snapshots if event['type'] == 'final_transcript')
     assert final['text'] == 'long context' and final['history_id'] == 7
     assert not any(event['type'] == 'session_error' for event in snapshots)
+
+
+def test_account_standby_is_checked_again_when_it_starts_after_waiting(stream, monkeypatch):
+    """A connection opened ahead of the key press must still satisfy the sign-in
+    rule (valid session, same owner, 150 s left) when the recording starts."""
+    session = {'identity': ('standby-owner', int(time.time()) + 86400)}
+
+    async def resolve(*args, **kwargs):
+        return session['identity']
+
+    managed = SimpleNamespace(get_settings=lambda: {'cleanup_level': 'light'},
+                              verify_account_isolation=lambda: None,
+                              publish_live_snapshot=lambda *args: None)
+    monkeypatch.setattr(api_server, '_account_mode', lambda: True)
+    monkeypatch.setattr(api_server, '_account_preview_enabled', lambda: False)
+    monkeypatch.setattr(api_server, '_resolve_account', resolve)
+    monkeypatch.setattr(api_server, 'get_managed_state', lambda: managed)
+    message = {'type': 'start', 'client_id': 'latency-test', 'sample_rate': 16000,
+               'channels': 1, 'encoding': 'float32le', 'cleanup_level': 'light'}
+
+    def slots_free():
+        taken = [api_server._cloud_work_slots.acquire(blocking=False) for _ in range(2)]
+        for held in taken:
+            if held:
+                api_server._cloud_work_slots.release()
+        return all(taken)
+
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as valid, \
+                client.websocket_connect('/ws/transcribe', headers=stream) as expiring, \
+                client.websocket_connect('/ws/transcribe', headers=stream) as other_owner:
+            for socket in (valid, expiring, other_owner):
+                assert socket.receive_json()['type'] == 'standby_ready'
+            time.sleep(2.1)  # Longer than the 2 s the server trusts the first check for.
+            assert slots_free()
+
+            valid.send_json(message)
+            assert valid.receive_json()['type'] == 'session_started'
+
+            session['identity'] = ('standby-owner', int(time.time()) + 100)
+            expiring.send_json(message)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                expiring.receive_json()
+            assert closed.value.code == 1008
+
+            session['identity'] = ('someone-else', int(time.time()) + 86400)
+            other_owner.send_json(message)
+            with pytest.raises(WebSocketDisconnect) as closed:
+                other_owner.receive_json()
+            assert closed.value.code == 1008
+    assert slots_free()

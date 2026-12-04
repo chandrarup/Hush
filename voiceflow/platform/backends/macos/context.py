@@ -47,6 +47,17 @@ class MacOSActiveContext:
         now = time.monotonic()
         if self._cached_app and now - self._cached_at < 0.5:
             return self._cached_app
+        try:
+            # In-process and well under a millisecond; AppleScript is the fallback.
+            from AppKit import NSWorkspace
+
+            front = NSWorkspace.sharedWorkspace().frontmostApplication()
+            app = str(front.localizedName() or "").strip() if front is not None else ""
+            if app:
+                self._cached_app, self._cached_at = app, now
+                return app
+        except Exception:
+            pass
         script = 'tell application "System Events" to get name of first process whose frontmost is true'
         try:
             result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=2)

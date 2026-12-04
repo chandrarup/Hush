@@ -1,3 +1,6 @@
+// Follow the dashboard theme choice (Midnight dark unless light was chosen).
+try { if (localStorage.getItem('hush-theme') === 'light') document.documentElement.dataset.theme = 'light'; } catch (_) {}
+
 const form = document.getElementById('account-login');
 const submitButton = form.querySelector('button');
 const email = document.getElementById('account-email');

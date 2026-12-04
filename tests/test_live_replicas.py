@@ -124,6 +124,7 @@ def test_other_replica_shows_partial_before_release_and_preserves_account_isolat
                  additional_headers={'Authorization': 'Bearer ' + tokens['alice']}, open_timeout=3) as websocket:
         websocket.send(json.dumps({'type':'start', 'client_id':'alice-mac', 'sample_rate':16000,
                                    'channels':1, 'encoding':'float32le', 'cleanup_level':'light'}))
+        assert json.loads(websocket.recv(timeout=3))['type'] == 'standby_ready'
         assert json.loads(websocket.recv(timeout=3))['type'] == 'session_started'
         websocket.send(np.ones(16000, dtype='<f4').tobytes())
         assert json.loads(websocket.recv(timeout=3))['type'] == 'partial_transcript'
@@ -176,6 +177,7 @@ def test_archive_database_failure_does_not_send_a_transcription_error(replicas, 
                  additional_headers={'Authorization':'Bearer '+tokens['alice']}, open_timeout=3) as websocket:
         websocket.send(json.dumps({'type':'start','client_id':'alice-mac','sample_rate':16000,
                                    'channels':1,'encoding':'float32le','cleanup_level':'light'}))
+        assert json.loads(websocket.recv(timeout=3))['type'] == 'standby_ready'
         assert json.loads(websocket.recv(timeout=3))['type'] == 'session_started'
         websocket.send(np.ones(4000,dtype='<f4').tobytes())
         websocket.send(json.dumps({'type':'end_of_audio'}))
@@ -205,6 +207,7 @@ def test_relay_database_outage_preserves_same_replica_live_events(replicas):
                          additional_headers={'Authorization':'Bearer '+tokens['alice']}, open_timeout=3) as websocket:
                 websocket.send(json.dumps({'type':'start','client_id':'alice-mac','sample_rate':16000,
                                            'channels':1,'encoding':'float32le','cleanup_level':'light'}))
+                assert json.loads(websocket.recv(timeout=3))['type'] == 'standby_ready'
                 assert json.loads(websocket.recv(timeout=3))['type'] == 'session_started'
                 websocket.send(np.ones(16000,dtype='<f4').tobytes())
                 assert json.loads(websocket.recv(timeout=3))['type'] == 'partial_transcript'

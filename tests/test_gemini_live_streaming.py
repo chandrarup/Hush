@@ -143,6 +143,7 @@ def stream(monkeypatch):
 def _start(websocket, encoding="s16le", level="light"):
     websocket.send_json({"type": "start", "client_id": "gemini-test", "sample_rate": 16000,
                          "channels": 1, "encoding": encoding, "cleanup_level": level})
+    assert websocket.receive_json()["type"] == "standby_ready"
     assert websocket.receive_json()["type"] == "session_started"
 
 

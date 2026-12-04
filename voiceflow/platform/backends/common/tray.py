@@ -21,6 +21,12 @@ except ImportError:
 
 ICON_SIZE = 64
 CIRCLE_PADDING = 8
+
+# "arming", "done" and "error" exist only for the activity HUD. "done" and
+# "error" hide themselves there, so they are never de-duplicated.
+_SELF_HIDING_STATES = ("done", "error")
+
+
 def _make_menu_image():
     """Draw a static waveform mark instead of a distracting status dot."""
     image = Image.new("RGBA", (ICON_SIZE, ICON_SIZE), (0, 0, 0, 0))
@@ -46,6 +52,7 @@ class TrayIcon:
         self._dashboard_port = 57327
         self._open_settings = open_settings or (lambda: False)
         self._activity_hud = activity_hud
+        self._hud_set_level = getattr(activity_hud, "set_level", None)
         self._enabled = _PIL_AVAILABLE and _PYSTRAY_AVAILABLE
 
     def setup(self, on_quit=None, on_settings=None, dashboard_port: int = 57327):
@@ -83,7 +90,7 @@ class TrayIcon:
 
     def set_state(self, state: str):
         with self._lock:
-            if self._state == state:
+            if self._state == state and state not in _SELF_HIDING_STATES:
                 return
             self._state = state
         if self._activity_hud is not None:
@@ -91,6 +98,20 @@ class TrayIcon:
         if not self._enabled:
             return
         self._update_title(state)
+
+    def set_level(self, level: float) -> None:
+        """Pass the live microphone level (0.0-1.0) to the HUD, if it takes one.
+
+        Safe from any thread, including the audio callback: it takes no lock,
+        does no UI work here, and never raises.
+        """
+        setter = self._hud_set_level
+        if setter is None:
+            return
+        try:
+            setter(level)
+        except Exception:
+            pass
 
     def stop(self):
         if self._activity_hud is not None:
@@ -106,8 +127,11 @@ class TrayIcon:
             return
         titles = {
             "idle": "Hush — Idle",
+            "arming": "Hush — Recording…",
             "recording": "Hush — Recording…",
             "processing": "Hush — Processing…",
+            "done": "Hush — Idle",
+            "error": "Hush — Idle",
         }
         try:
             self._icon.title = titles.get(state, "Hush")

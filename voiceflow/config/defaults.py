@@ -21,6 +21,9 @@ DEFAULT_CONFIG = {
     },
     "injection": {
         "method": "auto",
+        # Type the transcript while the hotkey is held, then swap in the
+        # cleaned text. Set to False to insert only the final text.
+        "live": True,
     },
     "cloud": {
         "base_url": "",

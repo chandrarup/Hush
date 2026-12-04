@@ -16,13 +16,17 @@ import os
 import time
 import threading
 
+import numpy as np
+
 from ..config import load_config, persist_cloud_client_id
 from ..core.audio import AudioRecorder
 from ..core.cloud_client import (
     CloudTranscriptionError,
     CloudTranscriptionSession,
+    StandbyConnection,
     ensure_client_id,
 )
+from ..core.live_text import LiveTextWriter
 from ..platform.factory import get_platform_services
 from ..runtime import configure_runtime_environment
 from ..web import api_server as _api
@@ -46,6 +50,10 @@ _session_lock           = threading.Lock()
 _listener               = None   # pynput Listener — kept alive in thread
 _recording_generation   = 0      # Distinguishes consecutive watchdog threads.
 _recording_starting     = False
+_level_lock             = threading.Lock()  # Orders live level events against the final zero.
+_level_event_at         = 0.0    # time.monotonic() of the last dashboard level event.
+_LEVEL_EVENT_INTERVAL   = 1 / 15 # Dashboard receives at most ~15 level events per second.
+_standby: StandbyConnection | None = None   # Connection opened before the key press.
 
 
 # ──────────────────────────────────────────────────────────────────── #
@@ -193,22 +201,209 @@ def _uses_account_auth() -> bool:
     return _config.get("cloud", {}).get("account_mode") is True or os.getenv("HUSH_ACCOUNT_MODE") == "1"
 
 
-def _set_activity_state(state: str) -> None:
-    """Publish one consistent state to polling, live events, and the native HUD."""
+def _switch_is_off(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"0", "false", "no", "off"}
+
+
+def _recording_token() -> str:
+    """The account token for one recording; raises when sign-in is missing or about to expire."""
+    if _desktop_account is None:
+        raise CloudTranscriptionError("Hush account sign-in is unavailable. Check your cloud settings and Keychain.")
+    final_timeout = float(_config.get("cloud", {}).get("final_timeout_seconds", 90))
+    return _desktop_account.recording_token(600 + final_timeout)
+
+
+def _start_standby_connection() -> None:
+    """Open the cloud connection ahead of the first key press (HUSH_WARM_CONNECTION=0 turns it off)."""
+    global _standby
+    if _switch_is_off("HUSH_WARM_CONNECTION"):
+        return
+    settings = _cloud_settings()
+    try:
+        _standby = StandbyConnection(
+            base_url=settings["base_url"],
+            # Account mode: asked again before every connection, so a standby
+            # is never opened with a token that could not start a recording.
+            token=_recording_token if _uses_account_auth() else settings["token"],
+            connect_timeout=settings["connect_timeout"],
+        ).start()
+    except Exception as exc:
+        # A missing address or token is reported when the hotkey is pressed.
+        print(f"[main] Warm connection not started: {exc}")
+
+
+def _live_insert_enabled() -> bool:
+    """Live typing is on by default; HUSH_LIVE_INSERT=0 or injection.live turns it off."""
+    override = os.getenv("HUSH_LIVE_INSERT", "").strip().lower()
+    if override:
+        return override not in {"0", "false", "no", "off"}
+    return bool(_config.get("injection", {}).get("live", True))
+
+
+def _create_live_writer() -> LiveTextWriter | None:
+    """Build a live writer when the platform can type and delete at the cursor."""
+    try:
+        text_service = _platform.text
+        if not _live_insert_enabled():
+            return None
+        if not all(callable(getattr(text_service, name, None))
+                   for name in ("type_text", "delete_backward", "focus_token")):
+            return None
+        return LiveTextWriter(text_service)
+    except Exception as exc:
+        print(f"[main] Live insertion is unavailable: {exc}")
+        return None
+
+
+def _handle_session_event(event: dict, writer: LiveTextWriter | None) -> None:
+    """Type the newest partial transcript at the cursor, then pass the event to the dashboard."""
+    if writer is not None and event.get("type") == "partial_transcript":
+        try:
+            # ``text`` is the whole current transcript (stable and provisional parts together).
+            writer.update(str(event.get("text", "")))
+        except Exception as exc:
+            print(f"[main] Live insertion skipped an update: {type(exc).__name__}")
+    _api.push_event(event)
+
+
+def _set_activity_state(state: str, hud_state: str | None = None) -> None:
+    """Publish one consistent state to polling, live events, and the native HUD.
+
+    ``hud_state`` lets the native indicator show a short outcome ("done" or
+    "error") while the dashboard receives the plain ``idle`` status.
+    """
     updated_at = time.time() * 1000
     _api.update_state(status=state, status_updated_at=updated_at)
-    _platform.tray.get_tray().set_state(state)
+    _platform.tray.get_tray().set_state(hud_state or state)
     _api.push_event({"type": "status", "value": state, "updated_at": updated_at})
 
 
-def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
+def _audio_level(chunk) -> float | None:
+    """Map one microphone block to 0-1 loudness: RMS, then -55 dB..-10 dB to 0..1."""
+    try:
+        samples = np.asarray(chunk, dtype=np.float32)
+        if samples.size == 0:
+            return None
+        rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
+        if not np.isfinite(rms):
+            return None
+        decibels = 20.0 * float(np.log10(rms + 1e-7))
+        return float(min(max((decibels + 55.0) / 45.0, 0.0), 1.0))
+    except Exception:
+        return None
+
+
+def _send_audio_level(level: float, dashboard: bool) -> None:
+    """Hand a level to the indicator and, optionally, the dashboard. Never raises."""
+    try:
+        set_level = getattr(_platform.tray.get_tray(), "set_level", None)
+        if set_level is not None:
+            set_level(level)
+    except Exception:
+        pass
+    if dashboard:
+        try:
+            # push_event only schedules a callback on the server loop; it does not wait.
+            _api.push_event({"type": "audio_level", "value": round(level, 3)})
+        except Exception:
+            pass
+
+
+def _publish_audio_level(chunk) -> None:
+    """Publish one block's level while recording. Runs on the audio thread."""
+    global _level_event_at
+    level = _audio_level(chunk)
+    if level is None:
+        return
+    with _level_lock:
+        if not _hotkey_pressed:
+            return  # Recording ended; the final zero must stay the last event.
+        now = time.monotonic()
+        dashboard = now - _level_event_at >= _LEVEL_EVENT_INTERVAL
+        if dashboard:
+            _level_event_at = now
+        _send_audio_level(level, dashboard)
+
+
+def _publish_audio_silence() -> None:
+    """Tell the indicator and the dashboard that the microphone level is over."""
+    global _level_event_at
+    with _level_lock:
+        _level_event_at = 0.0
+        _send_audio_level(0.0, True)
+
+
+def _speed_summary(metrics: dict) -> dict:
+    """The two figures the dashboard shows, in milliseconds. Missing ones are left out."""
+    summary: dict = {}
+    for name, source in (("first_words_ms", "first_partial_ms"), ("final_ms", "release_to_final_ms")):
+        value = metrics.get(source)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+            summary[name] = round(float(value), 1)
+    if summary and isinstance(metrics.get("warm_connection"), bool):
+        summary["warm_connection"] = metrics["warm_connection"]
+    return summary
+
+
+_incomplete_dictations: list[dict] = []
+_MAX_INCOMPLETE_DICTATIONS = 20
+
+
+def _keep_interrupted_dictation(session, writer: LiveTextWriter | None, message: str) -> dict | None:
+    """Keep what was heard when a dictation ends without a final transcript.
+
+    Text already typed live stays where it is. When nothing was typed live, the
+    last partial transcript is inserted once. The dictation is also kept in the
+    dashboard's list for this run of the app, marked as incomplete.
+    """
+    partial = str(getattr(session, "last_partial_text", "") or "").strip()
+    typed_live = str(getattr(writer, "typed_text", "") or "") if writer is not None else ""
+    if not partial and not typed_live.strip():
+        return None
+    kept_text = partial or typed_live.strip()
+    if writer is not None and typed_live and partial:
+        # Bring the text at the cursor up to the newest words that arrived.
+        try:
+            writer.finish(partial)
+        except Exception as exc:
+            print(f"[main] Live insertion could not finish: {type(exc).__name__}")
+    if not typed_live:
+        # Nothing reached the cursor yet, so inserting cannot duplicate anything.
+        try:
+            _platform.text.inject_text(
+                kept_text,
+                preferred_method=_config.get("injection", {}).get("method", "auto"),
+            )
+        except Exception as exc:
+            print(f"[main] Could not insert the partial text: {type(exc).__name__}")
+    reason = "connection lost" if getattr(session, "connection_lost", False) else "no final transcript"
+    entry = {
+        "id": f"incomplete-{int(time.time() * 1000)}",
+        "ts": int(time.time() * 1000),
+        "text": kept_text,
+        "reason": reason,
+        "label": f"Incomplete: {reason}",
+        "message": message,
+    }
+    _incomplete_dictations.insert(0, entry)
+    del _incomplete_dictations[_MAX_INCOMPLETE_DICTATIONS:]
+    _api.update_state(
+        last_desktop_transcript=kept_text,
+        incomplete_dictations=list(_incomplete_dictations),
+    )
+    return entry
+
+
+def _create_cloud_session(app_context) -> CloudTranscriptionSession:
+    """Build a session. Cheap: validates the settings, opens no connection."""
     settings = _cloud_settings()
     token = settings["token"]
     if _uses_account_auth():
         if _desktop_account is None:
             raise CloudTranscriptionError("Hush account sign-in is unavailable. Check your cloud settings and Keychain.")
         token = _desktop_account.recording_token(600 + settings["final_timeout"])
-    return CloudTranscriptionSession(
+    writer_holder: dict = {}
+    session = CloudTranscriptionSession(
         base_url=settings["base_url"],
         token=token,
         client_id=settings["client_id"],
@@ -216,42 +411,70 @@ def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
         cleanup_level=_config.get("llm", {}).get("cleanup_level", "light"),
         connect_timeout=settings["connect_timeout"],
         final_timeout=settings["final_timeout"],
-        on_partial_event=_api.push_event,
+        on_partial_event=lambda event: _handle_session_event(event, writer_holder.get("writer")),
         encoding=settings["encoding"],
+        standby=_standby,
     )
+    # Created only after the settings are known to be valid.
+    writer = _create_live_writer()
+    writer_holder["writer"] = writer
+    session.live_writer = writer
+    return session
 
 
 def _finish_cloud_session(session: CloudTranscriptionSession) -> None:
     """Wait for the VM result, inject it once, and never run local ASR or cleanup."""
     global _cloud_session
+    outcome = None  # What the native HUD shows on the way back to idle.
+    writer: LiveTextWriter | None = getattr(session, "live_writer", None)
     try:
         _set_activity_state("processing")
         result = session.finish()
         raw_text = str(result.get("raw", "")).strip()
         clean_text = str(result.get("text", "")).strip()
-        _api.update_state(last_desktop_transcript=clean_text)
+        metrics = session.latency_metrics
+        speed = _speed_summary(metrics) if clean_text else {}
+        _api.update_state(last_desktop_transcript=clean_text, last_speed=speed)
         preview_metadata = {
             key: result[key]
             for key in ("session_id", "segment_id", "revision", "is_final", "history_status")
             if key in result
         }
         _api.push_event({"type": "final_transcript", "text": clean_text, **preview_metadata})
+        if speed:
+            # A separate event, so the final transcript event keeps its shape.
+            _api.push_event({"type": "dictation_speed", **speed})
         if not clean_text:
             print("[main] Cloud returned no speech to insert.")
+            if writer is not None:
+                # Remove live text that the final pass decided was not speech.
+                writer.finish("")
             return
 
         if not _uses_account_auth():
             print(f"[main] FINAL: {clean_text}")
-        metrics = session.latency_metrics
+        inject_cfg = _config.get("injection", {})
+        # The live text becomes the final text in place. If that is not
+        # possible (nothing typed live, focus moved, typing failed), insert normally.
+        live_replaced = False
+        if writer is not None:
+            try:
+                live_replaced = bool(writer.finish(clean_text))
+            except Exception as exc:
+                print(f"[main] Live insertion could not finish: {type(exc).__name__}")
+        if not live_replaced:
+            _platform.text.inject_text(
+                clean_text,
+                preferred_method=inject_cfg.get("method", "auto"),
+            )
+        outcome = "done"
         print(
             "[main] LATENCY "
             f"first_partial_ms={metrics['first_partial_ms']} "
-            f"release_to_final_ms={metrics['release_to_final_ms']}"
-        )
-        inject_cfg = _config.get("injection", {})
-        _platform.text.inject_text(
-            clean_text,
-            preferred_method=inject_cfg.get("method", "auto"),
+            f"release_to_final_ms={metrics['release_to_final_ms']} "
+            f"warm_connection={metrics.get('warm_connection')} "
+            f"connect_ms={metrics.get('connect_ms')} "
+            f"live_insert={live_replaced}"
         )
         ui_cfg = _config.get("ui", {})
         _platform.notifications.show_result(
@@ -261,13 +484,21 @@ def _finish_cloud_session(session: CloudTranscriptionSession) -> None:
             enabled=ui_cfg.get("show_notification", True),
         )
     except CloudTranscriptionError as exc:
+        if writer is not None:
+            writer.cancel()  # Keep what is already typed; it is better than nothing.
         print(f"[main] Cloud transcription error: {exc}")
-        _api.push_event({"type": "session_error", "message": str(exc)})
+        error_event = {"type": "session_error", "message": str(exc)}
+        kept = _keep_interrupted_dictation(session, writer, str(exc))
+        if kept is not None:
+            print(f"[main] Kept the partial text ({kept['label']}).")
+            error_event.update({"text": kept["text"], "incomplete": kept})
+        _api.push_event(error_event)
+        outcome = "error"
     finally:
         with _session_lock:
             if _cloud_session is session:
                 _cloud_session = None
-        _set_activity_state("idle")
+        _set_activity_state("idle", hud_state=outcome)
 
 
 def _virtual_key_code(key) -> int | None:
@@ -348,6 +579,7 @@ def _stop_recording(expected_generation: int | None = None) -> bool:
         _hotkey_pressed = False
         session = _cloud_session
 
+    _publish_audio_silence()
     print("[main] STOPPED — waiting for the cloud result...")
     # Move the native HUD out of Listening before any potentially slow I/O.
     _set_activity_state("processing")
@@ -363,11 +595,12 @@ def _stop_recording(expected_generation: int | None = None) -> bool:
                 session.abort()
             except Exception:
                 pass
+            _cancel_live_writer(session)
         with _session_lock:
             if _cloud_session is session:
                 _cloud_session = None
         _api.push_event({"type": "session_error", "message": str(exc)})
-        _set_activity_state("idle")
+        _set_activity_state("idle", hud_state="error")
         return True
 
     if session is None:
@@ -396,10 +629,58 @@ def _forward_recording_audio(chunk, session, virtual_key: int | None) -> None:
     if virtual_key is not None and _macos_key_is_pressed(virtual_key) is False:
         return
     session.send_audio(chunk)
+    _publish_audio_level(chunk)
+
+
+def _cancel_live_writer(session) -> None:
+    """Stop live typing for a session; what is already typed stays in place."""
+    writer = getattr(session, "live_writer", None)
+    if writer is not None:
+        try:
+            writer.cancel()
+        except Exception:
+            pass
+
+
+def _capture_active_context() -> dict:
+    """Read the frontmost application; runs beside the connection, not before it."""
+    global _captured_context
+    try:
+        _captured_context = _platform.context.get_active_context() or {}
+    except Exception:
+        _captured_context = {}
+    return _captured_context
+
+
+def _cancel_starting_session(session) -> None:
+    """Undo a press that could not become a recording: microphone off, session closed."""
+    global _hotkey_pressed, _cloud_session
+    if _recorder:
+        try:
+            _recorder.stop()
+        except Exception:
+            pass
+    if session is not None:
+        try:
+            session.abort()  # Also closes a connection that opens late.
+        except Exception:
+            pass
+        _cancel_live_writer(session)
+    with _session_lock:
+        if _cloud_session is session:
+            _cloud_session = None
+            _hotkey_pressed = False
 
 
 def _on_press(key, injected=False):
-    global _hotkey_pressed, _captured_context, _cloud_session, _recording_generation, _recording_starting
+    """Start the microphone at once; the cloud connection opens in the background.
+
+    Order matters for perceived speed and for the first words: indicator, then
+    microphone, then network. Audio captured while the connection opens is
+    queued inside the session and sent in order, so nothing spoken is lost. A
+    connection failure is reported when the key is released.
+    """
+    global _hotkey_pressed, _cloud_session, _recording_generation, _recording_starting
     if injected or not _keys_match(key, _hotkey_target):
         return
     virtual_key = _virtual_key_code(key)
@@ -412,51 +693,44 @@ def _on_press(key, injected=False):
             return
         _recording_starting = True
 
+    pressed_at = time.monotonic()
     session = None
+    indicator_shown = False
     try:
-        _captured_context = _platform.context.get_active_context()
-        app_name = _captured_context.get("app", "unknown")
-        is_ai = _captured_context.get("is_ai_chat", False)
-        session = _create_cloud_session(_captured_context).start()
-        if virtual_key is not None and _macos_key_is_pressed(virtual_key) is False:
-            session.abort()
-            return
         if not _recorder:
-            session.abort()
             raise CloudTranscriptionError("The microphone recorder is unavailable.")
+        # Cheap: checks the address and the token or sign-in; no connection yet.
+        session = _create_cloud_session(_capture_active_context)
+        # The indicator appears now ("arming"), before the microphone is open.
+        _set_activity_state("recording", hud_state="arming")
+        indicator_shown = True
         _recorder.start(
             on_chunk=lambda chunk: _forward_recording_audio(chunk, session, virtual_key),
             retain_audio=False,
         )
+        microphone_ms = round((time.monotonic() - pressed_at) * 1000, 1)
         if virtual_key is not None and _macos_key_is_pressed(virtual_key) is False:
-            _recorder.stop()
-            session.abort()
+            # Released while the microphone was opening: nothing was connected.
+            _cancel_starting_session(session)
+            _set_activity_state("idle")
             return
+        session.start()  # Returns at once; connects on its own thread.
         with _session_lock:
             _cloud_session = session
             _hotkey_pressed = True
             _recording_generation += 1
             generation = _recording_generation
     except Exception as exc:
-        if session is not None:
-            try:
-                session.abort()
-            except Exception:
-                pass
-        if _recorder and _recorder.is_recording:
-            try:
-                _recorder.stop()
-            except Exception:
-                pass
+        _cancel_starting_session(session)
         print(f"[main] Cannot start cloud dictation: {exc}")
         _api.push_event({"type": "session_error", "message": str(exc)})
-        _set_activity_state("idle")
+        _set_activity_state("idle", hud_state="error" if indicator_shown else None)
         return
     finally:
         with _session_lock:
             _recording_starting = False
 
-    print(f"[main] RECORDING TO CLOUD  app='{app_name}'" + (" [AI chat]" if is_ai else ""))
+    print(f"[main] RECORDING TO CLOUD  microphone_ms={microphone_ms}")
     _set_activity_state("recording")
     _start_release_watchdog(key, generation)
 
@@ -540,6 +814,12 @@ def main():
 
     # ── Config ───────────────────────────────────────────────────────
     _config = load_config()
+    # A token given through the environment is for the cloud server only. Keep
+    # it in memory and remove it from the environment, otherwise this app's
+    # own local dashboard and setup pages would demand the same token.
+    environment_token = os.environ.pop("HUSH_TEAM_TOKEN", "").strip()
+    if environment_token:
+        _config.setdefault("cloud", {})["token"] = environment_token
     cloud_settings = _cloud_settings()
     if _uses_account_auth():
         if _platform.name == "macOS":
@@ -607,6 +887,7 @@ def main():
     print(f"[main] Hotkey target resolved to: {repr(_hotkey_target)}")
     _api.register_hotkey_updater(_update_hotkey)
     _api.register_runtime_config_updater(_apply_runtime_settings)
+    _start_standby_connection()
 
     # ── Start keyboard listener in background thread ───────────────────
     kb_thread = _start_listener()
