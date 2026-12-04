@@ -56,6 +56,32 @@ class DesktopAccount:
                 return self._token
         raise DesktopAccountError("Sign in from the Hush dashboard before recording. Your session may have expired.")
 
+    def cloud_api(self, method: str, path: str, params: dict | None = None) -> tuple[int, object]:
+        """Call one Hush Cloud endpoint as the signed-in account.
+
+        The session token stays inside this object: callers get only the
+        status code and the decoded JSON body. Raises when there is no usable
+        session or the service cannot be reached.
+        """
+        with self._lock:
+            token = self._token if self._expires_at - time.time() > 30 else ""
+        if not token:
+            raise DesktopAccountError("Sign in from the Hush dashboard to see your history.")
+        try:
+            response = requests.request(
+                method, self.server_url + path, params=params, timeout=(3, 6),
+                allow_redirects=False,
+                # Changing requests are accepted only with a same-host Origin.
+                headers={"Authorization": f"Bearer {token}", "Origin": self.server_url},
+            )
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            return response.status_code, body
+        except requests.RequestException:
+            raise DesktopAccountError("Could not reach Hush Cloud. Try again when the service is available.") from None
+
     def connect(self) -> None:
         with self._lock:
             if self._connecting:

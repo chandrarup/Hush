@@ -57,6 +57,73 @@ class MacOSTextInjector:
             print(f"[text] Quartz injection failed: {exc}")
             return False
 
+    # ── Live editing while the hotkey is still held ──────────────────── #
+    #
+    # These events use a private event source and carry no modifier flags.
+    # The user is holding the hotkey (often Control) while they speak; without
+    # this, every typed character would arrive as a keyboard shortcut.
+
+    @staticmethod
+    def _post_key(source, key_code: int, text: str | None = None) -> None:
+        from Quartz import (
+            CGEventCreateKeyboardEvent,
+            CGEventKeyboardSetUnicodeString,
+            CGEventPost,
+            CGEventSetFlags,
+            kCGHIDEventTap,
+        )
+
+        for is_down in (True, False):
+            event = CGEventCreateKeyboardEvent(source, key_code, is_down)
+            if text is not None:
+                units = len(text.encode("utf-16-le")) // 2
+                CGEventKeyboardSetUnicodeString(event, units, text)
+            CGEventSetFlags(event, 0)
+            CGEventPost(kCGHIDEventTap, event)
+
+    @staticmethod
+    def _private_source():
+        from Quartz import CGEventSourceCreate, kCGEventSourceStatePrivate
+
+        return CGEventSourceCreate(kCGEventSourceStatePrivate)
+
+    def type_text(self, text: str) -> bool:
+        """Type characters at the cursor without touching the clipboard."""
+        try:
+            source = self._private_source()
+            for index, char in enumerate(text):
+                self._post_key(source, 0, char)
+                if index % 40 == 39:
+                    time.sleep(0.004)
+            return True
+        except Exception as exc:
+            print(f"[text] Live typing failed: {exc}")
+            return False
+
+    def delete_backward(self, count: int) -> bool:
+        """Press Delete ``count`` times."""
+        try:
+            source = self._private_source()
+            for index in range(max(0, count)):
+                self._post_key(source, 51)
+                if index % 40 == 39:
+                    time.sleep(0.004)
+            if count:
+                # Let the application finish deleting before new text arrives.
+                time.sleep(0.008)
+            return True
+        except Exception as exc:
+            print(f"[text] Live delete failed: {exc}")
+            return False
+
+    @staticmethod
+    def focus_token() -> object:
+        """Identify the frontmost application; live editing stops if it changes."""
+        from AppKit import NSWorkspace
+
+        app = NSWorkspace.sharedWorkspace().frontmostApplication()
+        return int(app.processIdentifier()) if app is not None else None
+
     @staticmethod
     def _clipboard_paste(text: str) -> bool:
         try:

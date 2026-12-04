@@ -132,6 +132,14 @@ _gemini_transcriber: Any | None = None
 _gemini_maintenance: asyncio.Task | None = None
 _web_transcribe_lock = threading.Lock()
 _cloud_work_slots = threading.BoundedSemaphore(2)
+
+
+def _standby_idle_seconds() -> float:
+    """How long an opened, not yet started, dictation connection may wait."""
+    try:
+        return max(5.0, float(os.getenv("HUSH_STANDBY_IDLE_SECONDS", "170")))
+    except ValueError:
+        return 170.0
 _web_status_lock = threading.Lock()
 _web_active_transcriptions: dict[str, int] = {}
 _history_enabled = True
@@ -523,6 +531,62 @@ def register_desktop_account(client) -> None:
     _desktop_account_client = client
 
 
+async def _account_history_from_cloud(method: str, path: str, params: dict | None = None):
+    """Ask Hush Cloud for the signed-in account's history on behalf of the desktop dashboard.
+
+    The desktop app keeps no history of its own. Its dashboard shows the
+    account's history by asking the cloud service with the desktop session,
+    which never reaches the browser. Returns ``(status, body)``, or ``None``
+    when this is not the desktop app, nobody is signed in, or the service
+    cannot be reached; the page then falls back to the cloud dashboard link.
+    """
+    client = _desktop_account_client
+    if _history_enabled or _cloud_mode_enabled() or client is None:
+        return None
+    call = getattr(client, "cloud_api", None)
+    if call is None:
+        return None
+    try:
+        status, body = await asyncio.to_thread(call, method, path, params)
+    except Exception:
+        return None
+    # An expired or revoked session is "not available", never a sign-in error
+    # for the local page, which would otherwise show its connection screen.
+    if status in {401, 403} or status >= 500:
+        return None
+    return status, body
+
+
+async def _change_account_history(method: str, path: str):
+    result = await _account_history_from_cloud(method, path)
+    if result is None:
+        return JSONResponse(
+            {"error": "Could not reach your Hush Cloud history. Open the cloud dashboard to manage it."},
+            status_code=409,
+        )
+    status, body = result
+    if status == 200:
+        return {"ok": True}
+    message = body.get("error") if isinstance(body, dict) else None
+    return JSONResponse(
+        {"error": message if isinstance(message, str) else "Hush Cloud could not change your history."},
+        status_code=404 if status == 404 else 409,
+    )
+
+
+def _history_source_headers(available: bool) -> dict[str, str]:
+    source = "cloud"
+    if not available:
+        # "signed-out" tells the page to drop rows it already shows; a plain
+        # outage ("unavailable") lets it keep them.
+        try:
+            signed_in = bool(_desktop_account_client.status().get("connected"))
+        except Exception:
+            signed_in = False
+        source = "unavailable" if signed_in else "signed-out"
+    return {"X-Hush-History-Source": source, "Cache-Control": "no-store"}
+
+
 def begin_onboarding_reconnect_window() -> None:
     """Clear the reconnect signal before Hush resumes an unfinished setup."""
     _onboarding_reconnect_event.clear()
@@ -545,10 +609,16 @@ def push_event(event: dict):
     if _event_loop is None or _event_loop.is_closed():
         return
 
+    is_level = event.get("type") == "audio_level"
+
     def _do_push():
         with _sub_lock:
             for subscriber_owner, q in _subscribers:
                 if subscriber_owner != owner:
+                    continue
+                # Voice-level ticks are decoration: never let them fill a slow
+                # tab's queue and push out a status or transcript event.
+                if is_level and q.qsize() >= max(1, q.maxsize // 2):
                     continue
                 try:
                     q.put_nowait(event)
@@ -723,7 +793,7 @@ if _FASTAPI_OK:
             "Cache-Control": "no-store",
             "Referrer-Policy": "no-referrer",
             "Content-Security-Policy": (
-                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; "
+                "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:; "
                 "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'"
             ),
         })
@@ -906,13 +976,27 @@ if _FASTAPI_OK:
     @app.get("/history")
     async def get_history(limit: int = 200, offset: int = 0):
         if not _history_enabled:
-            return []
+            result = await _account_history_from_cloud(
+                "GET", "/history", {"limit": limit, "offset": offset},
+            )
+            entries = result[1] if result and result[0] == 200 and isinstance(result[1], list) else None
+            return JSONResponse(
+                [entry for entry in entries or [] if isinstance(entry, dict)],
+                headers=_history_source_headers(entries is not None),
+            )
         return _history.get_entries(limit=limit, offset=offset)
 
     @app.get("/stats")
     async def get_stats():
         if not _history_enabled:
-            return {"total_words": 0, "avg_wpm": 0, "active_days": 0}
+            empty = {"total_words": 0, "avg_wpm": 0, "active_days": 0}
+            result = await _account_history_from_cloud("GET", "/stats")
+            if result and result[0] == 200 and isinstance(result[1], dict):
+                return {
+                    key: value if isinstance(value := result[1].get(key), (int, float)) else 0
+                    for key in empty
+                }
+            return empty
         return _history.get_stats()
 
     @app.get("/status")
@@ -1206,7 +1290,7 @@ if _FASTAPI_OK:
     @app.delete("/history")
     async def clear_history():
         if not _history_enabled:
-            return JSONResponse({"error": "History is stored in Hush Cloud."}, status_code=409)
+            return await _change_account_history("DELETE", "/history")
         if account_owner.get():
             await asyncio.to_thread(get_managed_state().remove_all_transcript_recordings)
         await asyncio.to_thread(_history.clear_all)
@@ -1215,7 +1299,7 @@ if _FASTAPI_OK:
     @app.delete("/history/{entry_id}")
     async def delete_entry(entry_id: int):
         if not _history_enabled:
-            return JSONResponse({"error": "History is stored in Hush Cloud."}, status_code=409)
+            return await _change_account_history("DELETE", f"/history/{int(entry_id)}")
         if account_owner.get():
             if not await asyncio.to_thread(_history.get_entry, entry_id):
                 return JSONResponse({"error": "Transcript not found."}, status_code=404)
@@ -1274,10 +1358,15 @@ if _FASTAPI_OK:
             return
 
         await websocket.accept()
-        if not _cloud_work_slots.acquire(blocking=False):
-            await websocket.send_json({"type": "error", "message": "This replica is busy. Please retry shortly."})
-            await websocket.close(code=1013)
+        # A desktop client may open this connection before the hotkey is pressed.
+        # It is told so here, and it holds no work slot until its valid start
+        # message arrives.
+        try:
+            await websocket.send_json({"type": "standby_ready"})
+        except (WebSocketDisconnect, RuntimeError, OSError):
             return
+        accepted_at = time.monotonic()
+        slot_held = False
         session_id = uuid.uuid4().hex[:16]
         client_id = "unknown"
         app_name: str | None = None
@@ -1378,8 +1467,13 @@ if _FASTAPI_OK:
 
         try:
             try:
-                start_message = json.loads(await asyncio.wait_for(websocket.receive_text(), timeout=10))
-            except (TypeError, ValueError, asyncio.TimeoutError):
+                start_message = json.loads(
+                    await asyncio.wait_for(websocket.receive_text(), timeout=_standby_idle_seconds())
+                )
+            except asyncio.TimeoutError:
+                await websocket.close(code=1000, reason="Idle standby connection expired.")
+                return
+            except (TypeError, ValueError):
                 start_message = None
             if not isinstance(start_message, dict):
                 await websocket.send_json({
@@ -1408,6 +1502,17 @@ if _FASTAPI_OK:
                 })
                 return
             sample_width = _CLOUD_SAMPLE_WIDTHS[encoding]
+            if owner and time.monotonic() - accepted_at > 2:
+                # The connection waited: apply the sign-in rule again before recording.
+                identity = await _resolve_account(provided_token, kind="desktop")
+                if not identity or identity[0] != owner or identity[1] - time.time() < 150:
+                    await websocket.close(code=1008, reason="Sign in again before recording.")
+                    return
+            if not _cloud_work_slots.acquire(blocking=False):
+                await websocket.send_json({"type": "error", "message": "This replica is busy. Please retry shortly."})
+                await websocket.close(code=1013)
+                return
+            slot_held = True
             if owner:
                 saved = await asyncio.to_thread(get_managed_state().get_settings)
                 cleanup_level = normalize_cleanup_level(saved.get("cleanup_level", "light"))
@@ -1675,7 +1780,8 @@ if _FASTAPI_OK:
                 except (ManagedStateError, SQLAlchemyError):
                     print("[api] Could not store the live recording; transcript delivery succeeded.")
         except WebSocketDisconnect:
-            print(f"[api] Cloud client disconnected: session={session_id}")
+            if slot_held:  # A standby connection that closes unused is routine.
+                print(f"[api] Cloud client disconnected: session={session_id}")
         except WebAudioError as exc:
             await websocket.send_json({"type": "error", "message": str(exc)})
             push_event({
@@ -1714,7 +1820,8 @@ if _FASTAPI_OK:
                                          "message": ""})
             finally:
                 try:
-                    _cloud_work_slots.release()
+                    if slot_held:
+                        _cloud_work_slots.release()
 
                     if session_registered:
                         _remove_cloud_session(session_id)
