@@ -203,10 +203,28 @@ class WhisperTranscriber:
 GEMINI_SAMPLE_RATE = 16_000
 
 
+def _words(text: str) -> list[str]:
+    return [w.strip(".,!?;:\"'()-").lower() for w in text.split()]
+
+
+def _word_tail(text: str, prefix: str) -> str | None:
+    """Words of ``text`` after ``prefix``, ignoring case and punctuation; None if it doesn't start with it."""
+    words, head = text.split(), _words(prefix)
+    if _words(" ".join(words[:len(head)])) != head:
+        return None
+    return " ".join(words[len(head):])
+
+
+def _same_opening(text: str, other: str, n: int = 3) -> bool:
+    a, b = _words(text), _words(other)
+    n = min(n, len(a), len(b))
+    return n > 0 and a[:n] == b[:n]
+
+
 @dataclass
 class GeminiLiveResult:
     text: str
-    status: str  # ok | too_short | silent | timeout | error
+    status: str  # ok | incomplete | too_short | silent | timeout | error
     timings: dict = field(default_factory=dict)
     error: str | None = None
 
@@ -219,6 +237,8 @@ class GeminiLiveTranscriber:
     """
 
     FINAL_TIMEOUT_S = 8.0
+    # Extra wait for a late commit when shown words are still uncommitted at release.
+    LATE_FINAL_GRACE_S = 1.5
     # Gemini closes Live sessions idle for 45-60 s (1008 "session idle timeout").
     MAX_IDLE_S = 40.0
     # Shorter recordings are accidental taps: no speech can be recognised.
@@ -315,7 +335,7 @@ class GeminiLiveTranscriber:
 class GeminiLiveSession:
     """One push-to-talk turn: activity_start, PCM16 chunks, activity_end, final text.
 
-    Every accepted chunk is kept for the turn (at most ~1.9 MB for 60 s), so a
+    Every accepted chunk is kept for the bounded recording, so a
     pooled connection that Gemini already closed is replaced once and the
     whole turn replayed before any text is lost.
     """
@@ -337,6 +357,8 @@ class GeminiLiveSession:
         self._session = None
         self._finals: list[str] = []
         self._interim = ""
+        self._recovery_text = ""
+        self._final_seen = asyncio.Event()
         self._end_sent = False
         self._done = asyncio.Event()
         self._error: str | None = None
@@ -351,9 +373,33 @@ class GeminiLiveSession:
         return self._samples / GEMINI_SAMPLE_RATE
 
     def text(self) -> str:
-        if self._smart:
-            return self._finals[-1] if self._finals else self._interim
-        return " ".join([*self._finals, self._interim]).strip()
+        return " ".join([*self._finals, self._interim]).strip() or self._recovery_text
+
+    def _committed(self) -> str:
+        return " ".join(self._finals)
+
+    def _on_interim_text(self, raw: str) -> None:
+        text = " ".join(raw.split())
+        committed = self._committed()
+        tail = _word_tail(text, committed) if committed else None
+        self._interim = text if tail is None else tail
+
+    def _on_final_text(self, raw: str) -> None:
+        # After a long pause Gemini can commit only the first segment while the
+        # interim already holds later words; those must survive the commit.
+        text = " ".join(raw.split())
+        shown = self.text()
+        committed = self._committed()
+        if not self._smart or not committed:
+            self._finals = [*self._finals, text]
+        elif _word_tail(committed, text) is not None:
+            pass
+        elif _word_tail(text, committed) is not None or _same_opening(text, committed):
+            self._finals = [text]
+        else:
+            self._finals = [*self._finals, text]
+        self._interim = _word_tail(shown, self._committed()) or ""
+        self._final_seen.set()
 
     def accept_chunk(self, pcm16: bytes) -> None:
         """Queue little-endian int16 mono audio; never blocks the caller."""
@@ -404,12 +450,15 @@ class GeminiLiveSession:
                 pass
 
     async def _reconnect(self, exc: BaseException) -> bool:
-        """Replace a dead connection once, before any transcript arrived, and replay the turn."""
-        if self._retried or self._finals or self._interim or self._closed:
+        """Replace a dead connection once and replay all audio, including after a pause."""
+        if self._retried or self._closed:
             return False
         self._retried = True
         self.timings["reconnected"] = type(exc).__name__
         await self._drop_connection()
+        self._recovery_text = self.text()
+        self._finals = []
+        self._interim = ""
         self._cursor = 0
         self._end_sent = False
         self._error = None
@@ -454,14 +503,12 @@ class GeminiLiveSession:
                     if content is None:
                         continue
                     interim = content.interim_input_transcription
-                    if interim and interim.text:
-                        self._interim = interim.text.strip()
+                    if interim and interim.text and interim.text.strip():
+                        self._on_interim_text(interim.text)
                         self._publish()
                     final = content.input_transcription
-                    if final and final.text:
-                        text = final.text.strip()
-                        self._finals = [text] if self._smart else [*self._finals, text]
-                        self._interim = ""
+                    if final and final.text and final.text.strip():
+                        self._on_final_text(final.text)
                         self._publish()
                     if self._end_sent and (content.generation_complete or content.turn_complete):
                         self._done.set()
@@ -501,7 +548,7 @@ class GeminiLiveSession:
                     raise
                 except Exception as exc:
                     self._fail(exc)
-                if self._error is not None and not self.text():
+                if self._error is not None:
                     error = self._error
                     if await self._reconnect(RuntimeError(error)):
                         await self._pump()
@@ -512,6 +559,14 @@ class GeminiLiveSession:
             self._fail(exc)
         if self._error:
             status = "error"
+        elif status == "ok" and self._finals and self._interim:
+            self._final_seen.clear()
+            try:
+                await asyncio.wait_for(self._final_seen.wait(), self._owner.LATE_FINAL_GRACE_S)
+            except asyncio.TimeoutError:
+                pass
+            if self._interim:
+                status = "incomplete"
         self.timings["finalize_ms"] = round((time.monotonic() - started) * 1000, 1)
         text = self.text()
         await self.close()

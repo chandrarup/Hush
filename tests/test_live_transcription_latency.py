@@ -225,3 +225,112 @@ def test_cancelling_preview_sessions_does_not_exhaust_recording_capacity(stream,
             websocket.send_json({'type': 'end_of_audio'})
             while websocket.receive_json()['type'] != 'final_transcript':
                 pass
+
+
+def test_long_pause_does_not_end_recording_at_sixty_seconds(stream, monkeypatch):
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda _: 'long context')
+    monkeypatch.setattr(api_server, '_clean_cloud_transcript', lambda raw, *args: raw)
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as socket:
+            start(socket)
+            socket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            assert socket.receive_json()['type'] == 'partial_transcript'
+            for _ in range(65):
+                socket.send_bytes(np.zeros(16000, dtype='<f4').tobytes())
+            socket.send_json({'type': 'end_of_audio'})
+            while True:
+                event = socket.receive_json()
+                assert event['type'] != 'error', event
+                if event['type'] == 'final_transcript':
+                    break
+    assert event['text'] == 'long context'
+
+
+@pytest.mark.parametrize('failure', ['final_decode', 'empty_decode', 'cleanup', 'history'])
+def test_processing_failure_returns_recognized_words(stream, monkeypatch, failure):
+    def decode(audio):
+        if audio.size > 16000 and failure in {'final_decode', 'empty_decode'}:
+            if failure == 'empty_decode':
+                return ''
+            raise RuntimeError('decoder stopped')
+        return 'long context'
+
+    def clean(raw, *args):
+        if failure == 'cleanup':
+            raise RuntimeError('cleanup stopped')
+        return raw
+
+    def save(**kwargs):
+        if failure == 'history':
+            raise sqlite3.OperationalError('storage unavailable')
+        return 7
+
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', decode)
+    monkeypatch.setattr(api_server, '_clean_cloud_transcript', clean)
+    monkeypatch.setattr(api_server._history, 'save_entry', save)
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as socket:
+            start(socket)
+            socket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            assert socket.receive_json()['text'] == 'long context'
+            socket.send_bytes(np.zeros(8000, dtype='<f4').tobytes())
+            socket.send_json({'type': 'end_of_audio'})
+            while True:
+                event = socket.receive_json()
+                assert event['type'] != 'error', event
+                if event['type'] == 'final_transcript':
+                    break
+    assert event['text'] == 'long context'
+    if failure == 'history':
+        assert event['history_status'] == 'failed'
+
+
+def test_live_duration_boundary_finishes_with_text_instead_of_error(stream, monkeypatch):
+    monkeypatch.setattr(api_server, '_CLOUD_MAX_AUDIO_SAMPLES', 20000)
+    decoded = []
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda audio: decoded.append(audio.size) or 'long context')
+    monkeypatch.setattr(api_server, '_clean_cloud_transcript', lambda raw, *args: raw)
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as socket:
+            start(socket)
+            socket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            assert socket.receive_json()['type'] == 'partial_transcript'
+            socket.send_bytes(np.zeros(8000, dtype='<f4').tobytes())
+            final = socket.receive_json()
+    assert final['type'] == 'final_transcript' and final['text'] == 'long context'
+    assert decoded[-1] == 20000
+
+
+def test_disconnected_socket_still_delivers_transcript_to_account_dashboard(stream, monkeypatch):
+    snapshots = []
+    finished = threading.Event()
+
+    async def resolve(*args, **kwargs):
+        return ('pause-owner', int(time.time()) + 86400)
+
+    def publish(session_id, event):
+        snapshots.append(event)
+        if event['type'] == 'final_transcript':
+            finished.set()
+
+    managed = SimpleNamespace(get_settings=lambda: {'cleanup_level': 'light'},
+                              verify_account_isolation=lambda: None,
+                              publish_live_snapshot=publish,
+                              store_upload=lambda *args: {'id': '00000000-0000-0000-0000-000000000001'},
+                              complete_upload=lambda *args: None)
+    monkeypatch.setattr(api_server, '_account_mode', lambda: True)
+    monkeypatch.setattr(api_server, '_account_preview_enabled', lambda: False)
+    monkeypatch.setattr(api_server, '_resolve_account', resolve)
+    monkeypatch.setattr(api_server, 'get_managed_state', lambda: managed)
+    monkeypatch.setattr(api_server, '_transcribe_web_audio', lambda _: 'long context')
+    monkeypatch.setattr(api_server, '_clean_cloud_transcript', lambda raw, *args: raw)
+    with TestClient(api_server.app, base_url='http://test') as client:
+        with client.websocket_connect('/ws/transcribe', headers=stream) as socket:
+            start(socket)
+            socket.send_bytes(np.ones(16000, dtype='<f4').tobytes())
+            assert socket.receive_json()['type'] == 'partial_transcript'
+            socket.send({'type': 'websocket.disconnect', 'code': 1006})
+            assert finished.wait(2), 'Dashboard must receive a final result after socket interruption'
+    final = next(event for event in snapshots if event['type'] == 'final_transcript')
+    assert final['text'] == 'long context' and final['history_id'] == 7
+    assert not any(event['type'] == 'session_error' for event in snapshots)

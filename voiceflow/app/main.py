@@ -207,7 +207,7 @@ def _create_cloud_session(app_context: dict) -> CloudTranscriptionSession:
     if _uses_account_auth():
         if _desktop_account is None:
             raise CloudTranscriptionError("Hush account sign-in is unavailable. Check your cloud settings and Keychain.")
-        token = _desktop_account.recording_token(60 + settings["final_timeout"])
+        token = _desktop_account.recording_token(600 + settings["final_timeout"])
     return CloudTranscriptionSession(
         base_url=settings["base_url"],
         token=token,
