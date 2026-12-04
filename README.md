@@ -2,6 +2,8 @@
 
 Hush turns your voice into text. Hold a hotkey, speak, and release to insert the transcript into the active text field. A desktop client records audio; the cloud service transcribes it with Whisper or Gemini Live.
 
+**[Download Hush 1.1.4 for macOS (.dmg)](https://github.com/chandrarup/Hush/releases/download/v1.1.4/Hush-1.1.4.dmg)**: Apple Silicon, macOS 12 or later. See [all releases](https://github.com/chandrarup/Hush/releases).
+
 ## Milestone 5 GKE deployment
 
 The current cloud release runs on GKE Autopilot behind trusted HTTPS at
@@ -27,7 +29,14 @@ Cleanup depends on the configured provider; when unavailable, Hush returns the r
 
 ## Install and connect
 
-**macOS app:** download the DMG from the project's GitHub Releases, drag Hush into Applications, and open it. Allow Microphone, Input Monitoring, and Accessibility for **Hush**. See the [app installation guide](docs/MACOS_APP_RELEASE.md).
+**macOS app:**
+
+1. [Download Hush-1.1.4.dmg](https://github.com/chandrarup/Hush/releases/download/v1.1.4/Hush-1.1.4.dmg) (Apple Silicon, macOS 12 or later).
+2. Open the DMG and drag **Hush** into **Applications**, then open it.
+3. This build is not notarized by Apple, so macOS blocks the first launch. Open **System Settings → Privacy & Security** and click **Open Anyway** next to the Hush message.
+4. Allow Microphone, Input Monitoring, and Accessibility for **Hush**.
+
+See the [app installation guide](docs/MACOS_APP_RELEASE.md) for details.
 
 **From source:** install Python 3.10+, uv, and PortAudio, then run:
 
