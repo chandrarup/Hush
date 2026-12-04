@@ -1626,7 +1626,7 @@ if _FASTAPI_OK:
                 try:
                     managed = get_managed_state()
                     recording = await asyncio.to_thread(
-                        managed.store_upload, _live_recording_wav(np.concatenate(audio_chunks)), "Hush dictation.wav",
+                        managed.store_upload, _live_recording_wav(whisper_audio()), "Hush dictation.wav",
                     )
                     if await _resolve_account(provided_token, kind="desktop"):
                         await asyncio.to_thread(managed.complete_upload, recording["id"], history_id)
